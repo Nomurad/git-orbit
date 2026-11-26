@@ -1,0 +1,125 @@
+{
+  "name": "git-orbit",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "git-orbit-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "SCM Providers",
+    "Visualization"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "git-orbit-container",
+          "title": "%container.title%",
+          "icon": "resources/orbit-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "git-orbit-container": [
+        {
+          "type": "webview",
+          "id": "gitOrbit.panelView",
+          "name": "%view.name%",
+          "icon": "resources/orbit-icon.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "gitOrbit.focus",
+        "title": "%cmd.focus%",
+        "category": "Git Orbit"
+      },
+      {
+        "command": "gitOrbit.refresh",
+        "title": "%cmd.refresh%",
+        "category": "Git Orbit",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "gitOrbit.fetch",
+        "title": "%cmd.fetch%",
+        "category": "Git Orbit",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "gitOrbit.openOutput",
+        "title": "%cmd.openOutput%",
+        "category": "Git Orbit",
+        "icon": "$(output)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "gitOrbit.refresh",
+          "when": "view == gitOrbit.panelView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gitOrbit.openOutput",
+          "when": "view == gitOrbit.panelView",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Git Orbit",
+      "properties": {
+        "gitOrbit.autoFetch.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.autoFetch.enabled%"
+        },
+        "gitOrbit.autoFetch.intervalMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "description": "%config.autoFetch.intervalMinutes%"
+        },
+        "gitOrbit.log.pageSize": {
+          "type": "number",
+          "default": 300,
+          "minimum": 50,
+          "maximum": 2000,
+          "description": "%config.log.pageSize%"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "build:ext": "node esbuild.extension.mjs",
+    "build:webview": "vite build",
+    "build": "npm run build:ext && npm run build:webview",
+    "watch:ext": "node esbuild.extension.mjs --watch",
+    "watch:webview": "vite build --watch",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@tanstack/react-virtual": "^3.13.0",
+    "@types/node": "^20.17.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.24.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

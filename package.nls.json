@@ -1,0 +1,13 @@
+{
+  "displayName": "Git Orbit",
+  "description": "Orbital Git commit graph and branch/rebase/submodule operations in the VS Code bottom panel.",
+  "container.title": "Git Orbit",
+  "view.name": "Git Orbit",
+  "cmd.focus": "Focus Git Orbit Panel",
+  "cmd.refresh": "Refresh Graph",
+  "cmd.fetch": "Fetch Remote",
+  "cmd.openOutput": "Show Git Orbit Output Log",
+  "config.autoFetch.enabled": "Enable periodic background git fetch.",
+  "config.autoFetch.intervalMinutes": "Interval in minutes for background git fetch when autoFetch is enabled.",
+  "config.log.pageSize": "Number of commits loaded per batch in the commit graph."
+}

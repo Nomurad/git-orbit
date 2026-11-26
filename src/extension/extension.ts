@@ -1,0 +1,42 @@
+import * as vscode from 'vscode';
+import { createVsCodeGitExecutor } from './git/vscodeGitBridge';
+import { GIT_ORBIT_SCHEME, GitOrbitContentProvider } from './providers/gitContentProvider';
+import { OrbitViewProvider } from './providers/orbitViewProvider';
+
+export function activate(context: vscode.ExtensionContext): void {
+  const outputChannel = vscode.window.createOutputChannel('Git Orbit');
+  const executor = createVsCodeGitExecutor(outputChannel);
+
+  const contentProvider = new GitOrbitContentProvider(executor);
+  const orbitProvider = new OrbitViewProvider(context.extensionUri, executor, outputChannel);
+
+  context.subscriptions.push(
+    outputChannel,
+    orbitProvider,
+    vscode.workspace.registerTextDocumentContentProvider(GIT_ORBIT_SCHEME, contentProvider),
+    vscode.window.registerWebviewViewProvider(OrbitViewProvider.viewType, orbitProvider, {
+      webviewOptions: {
+        retainContextWhenHidden: true,
+      },
+    }),
+    vscode.commands.registerCommand('gitOrbit.focus', () => {
+      void vscode.commands.executeCommand('gitOrbit.panelView.focus');
+    }),
+    vscode.commands.registerCommand('gitOrbit.refresh', () => {
+      void orbitProvider.refreshReposAndState();
+    }),
+    vscode.commands.registerCommand('gitOrbit.fetch', () => {
+      void orbitProvider.triggerFetchCommand();
+    }),
+    vscode.commands.registerCommand('gitOrbit.openOutput', () => {
+      outputChannel.show(true);
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void orbitProvider.refreshReposAndState();
+    }),
+  );
+}
+
+export function deactivate(): void {
+  // Disposables cleaned up via context.subscriptions
+}

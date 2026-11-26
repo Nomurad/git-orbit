@@ -1,0 +1,111 @@
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { resolveLocale, t } from '../../shared/i18n';
+import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../shared/protocol';
+import type { GitExecutor } from '../git/gitExecutor';
+import { getInteractiveRebaseRange, runInteractiveRebase } from '../git/interactiveRebase';
+import { getInProgressOperation, getWorkingTreeStatus } from '../git/logParser';
+import { buildWebviewHtml } from './webviewHtml';
+
+export class RebasePanelManager {
+  private activePanel?: vscode.WebviewPanel;
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly executor: GitExecutor,
+    private readonly onRebaseFinished: () => Promise<void>,
+  ) {}
+
+  async open(repoPath: string, branchName: string, clickedSha: string): Promise<void> {
+    const locale = resolveLocale(vscode.env.language);
+    const range = await getInteractiveRebaseRange(this.executor, repoPath, clickedSha);
+
+    if (range.commits.length === 0) {
+      void vscode.window.showInformationMessage(
+        locale === 'ja'
+          ? '選択したコミットは現在の HEAD の履歴上にないため Interactive Rebase できません。'
+          : 'Selected commit is not an ancestor of HEAD for interactive rebase.',
+      );
+      return;
+    }
+
+    if (this.activePanel) {
+      this.activePanel.dispose();
+    }
+
+    const panel = vscode.window.createWebviewPanel(
+      'gitOrbit.interactiveRebase',
+      `Interactive Rebase (${branchName})`,
+      vscode.ViewColumn.One,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
+      },
+    );
+
+    this.activePanel = panel;
+    panel.webview.html = buildWebviewHtml(panel.webview, this.extensionUri, 'interactive-rebase', locale);
+
+    const post = (msg: ExtensionToWebviewMessage) => {
+      void panel.webview.postMessage(msg);
+    };
+
+    const helperScriptPath = path.join(this.extensionUri.fsPath, 'dist', 'rebaseEditorHelper.cjs');
+
+    panel.webview.onDidReceiveMessage(async (msg: WebviewToExtensionMessage) => {
+      if (msg.type === 'rebasePanelReady') {
+        post({
+          type: 'interactiveRebaseInit',
+          locale,
+          repoPath,
+          branchName,
+          baseSha: range.baseArg,
+          baseShortSha: range.baseDisplay,
+          commits: range.commits,
+        });
+        return;
+      }
+
+      if (msg.type === 'cancelInteractiveRebase') {
+        panel.dispose();
+        return;
+      }
+
+      if (msg.type === 'executeInteractiveRebase') {
+        post({ type: 'interactiveRebaseProgress', busy: true });
+        try {
+          await runInteractiveRebase(this.executor, repoPath, msg.baseSha, msg.items, helperScriptPath);
+          panel.dispose();
+          await this.onRebaseFinished();
+          void vscode.window.showInformationMessage(
+            locale === 'ja' ? 'Interactive Rebase が完了しました。' : 'Interactive Rebase completed successfully.',
+          );
+        } catch (err) {
+          const wt = await getWorkingTreeStatus(this.executor, repoPath);
+          const inProg = await getInProgressOperation(this.executor, repoPath, wt.conflictedFiles);
+          if (inProg.type === 'rebase') {
+            // Paused due to conflict -> close modal tab and guide user to Conflict Banner in bottom panel
+            panel.dispose();
+            await this.onRebaseFinished();
+            void vscode.commands.executeCommand('gitOrbit.panelView.focus');
+            void vscode.window.showWarningMessage(
+              locale === 'ja'
+                ? `${t(locale).inProgressRebase}: コンフリクトが発生しました。Git Orbit パネル上部のバナーから解消して Continue してください。`
+                : 'Rebase paused due to conflicts. Resolve them from the Git Orbit panel banner and click Continue.',
+            );
+          } else {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            post({ type: 'interactiveRebaseProgress', busy: false, error: errMsg });
+          }
+        }
+      }
+    });
+
+    panel.onDidDispose(() => {
+      if (this.activePanel === panel) {
+        this.activePanel = undefined;
+      }
+    });
+  }
+}
