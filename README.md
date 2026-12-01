@@ -20,6 +20,22 @@ VS Code の下部パネル（ターミナル横）に常駐し、ベジェ曲線
 - **日英ローカライズ対応**
   - VS Code の表示言語設定（日本語 / 英語）に自動追従
 
+## インストール方法（GitHub Releases）
+
+1. [Releases ページ](https://github.com/Nomurad/git-orbit/releases) から最新の `git-orbit-x.y.z.vsix` をダウンロードします。
+2. VS Code の拡張機能ビュー（`Ctrl+Shift+X`）右上の `⋯` メニュー → **「VSIX からインストール... (Install from VSIX...)」** を選択し、ダウンロードした `.vsix` ファイルを指定します（または CLI で `code --install-extension git-orbit-x.y.z.vsix` を実行）。
+
+## リリース手順（メンテナ向け）
+
+`v*` タグを Push すると、GitHub Actions（`.github/workflows/release.yml`）が自動で型チェック・テスト・ビルド・`.vsix` 生成を行い、GitHub Releases に公開します。
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+手動でローカル `.vsix` を生成する場合は `npm run package` を実行してください。
+
 ## 開発・動作確認手順
 
 ```bash

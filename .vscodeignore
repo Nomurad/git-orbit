@@ -1,0 +1,13 @@
+.vscode/**
+.github/**
+src/**
+test/**
+node_modules/**
+coverage/**
+dist/**/*.map
+tsconfig.json
+tsconfig.webview.json
+vite.config.ts
+esbuild.extension.mjs
+.gitignore
+package-lock.json

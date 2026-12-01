@@ -3,8 +3,16 @@
   "displayName": "%displayName%",
   "description": "%description%",
   "version": "0.1.0",
-  "publisher": "git-orbit-dev",
+  "publisher": "Nomurad",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nomurad/git-orbit.git"
+  },
+  "homepage": "https://github.com/Nomurad/git-orbit#readme",
+  "bugs": {
+    "url": "https://github.com/Nomurad/git-orbit/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -107,10 +115,12 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "build:ext": "node esbuild.extension.mjs",
     "build:webview": "vite build",
     "build": "npm run build:ext && npm run build:webview",
+    "package": "vsce package --no-dependencies",
     "watch:ext": "node esbuild.extension.mjs --watch",
     "watch:webview": "vite build --watch",
     "test": "vitest run"
@@ -122,6 +132,7 @@
     "@types/react-dom": "^19.0.0",
     "@types/vscode": "^1.85.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "@vscode/vsce": "^3.2.1",
     "esbuild": "^0.24.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
