@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { compileBranchMatcher, type BranchFilterMode } from '../../shared/branchMatcher';
 import { t } from '../../shared/i18n';
 import type { LocaleCode } from '../../shared/protocol';
 import type { BranchInfo, RepositoryState, SubmoduleInfo } from '../../shared/types';
@@ -14,11 +15,49 @@ interface LeftSidebarProps {
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenContextMenu }) => {
   const dict = t(locale);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [branchQuery, setBranchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<BranchFilterMode>('glob');
 
   const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  const localBranches = state.branches.filter((b) => !b.isRemote);
-  const remoteBranches = state.branches.filter((b) => b.isRemote);
+  const matcher = useMemo(
+    () => compileBranchMatcher(branchQuery, filterMode),
+    [branchQuery, filterMode],
+  );
+
+  const allLocalBranches = useMemo(
+    () => state.branches.filter((b) => !b.isRemote),
+    [state.branches],
+  );
+  const allRemoteBranches = useMemo(
+    () => state.branches.filter((b) => b.isRemote),
+    [state.branches],
+  );
+
+  const localBranches = useMemo(
+    () =>
+      matcher.isActive
+        ? allLocalBranches.filter((b) => matcher.matchBranch(b.shortName))
+        : allLocalBranches,
+    [allLocalBranches, matcher],
+  );
+
+  const remoteBranches = useMemo(
+    () =>
+      matcher.isActive
+        ? allRemoteBranches.filter((b) => matcher.matchBranch(b.shortName, b.remoteName))
+        : allRemoteBranches,
+    [allRemoteBranches, matcher],
+  );
+
+  const filteredTags = useMemo(
+    () =>
+      matcher.isActive
+        ? state.tags.filter((tag) => matcher.matchText(tag.name))
+        : state.tags,
+    [state.tags, matcher],
+  );
+
   const selectedBranches = state.filter.branches ?? [];
 
   const selectBranchFilter = (branchRef?: string) => {
@@ -146,180 +185,254 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
     }
   };
 
+  const formatSectionCount = (filteredLen: number, totalLen: number) =>
+    matcher.isActive ? `${filteredLen}/${totalLen}` : `${totalLen}`;
+
+  const isLocalOpen = matcher.isActive ? localBranches.length > 0 && !collapsed.local : !collapsed.local;
+  const isRemoteOpen = matcher.isActive ? remoteBranches.length > 0 && !collapsed.remote : !collapsed.remote;
+  const isTagsOpen = matcher.isActive ? filteredTags.length > 0 && !collapsed.tags : !collapsed.tags;
+
+  const totalMatches = localBranches.length + remoteBranches.length + filteredTags.length;
+
   return (
     <aside className="orbit-left-pane">
-      <button
-        type="button"
-        className={`orbit-tree-item all-branches ${selectedBranches.length === 0 ? 'selected' : ''}`}
-        onClick={() => selectBranchFilter(undefined)}
-      >
-        <span>◎ {dict.allBranches}</span>
-      </button>
-
-      {/* Local Branches */}
-      <div className="orbit-tree-section">
-        <div className="orbit-tree-header" onClick={() => toggle('local')}>
-          <span>{collapsed.local ? '▸' : '▾'} {dict.localBranches}</span>
-          <span className="orbit-count">{localBranches.length}</span>
-        </div>
-        {!collapsed.local &&
-          localBranches.map((b) => (
+      {/* Top Branch Filter Bar (Glob / RegExp) */}
+      <div className="orbit-branch-filter-bar">
+        <div className={`orbit-branch-filter-box ${matcher.error ? 'has-error' : ''}`}>
+          <input
+            type="text"
+            className="orbit-branch-filter-input"
+            placeholder={
+              filterMode === 'regex'
+                ? dict.branchFilterRegexPlaceholder
+                : dict.branchFilterGlobPlaceholder
+            }
+            value={branchQuery}
+            onChange={(e) => setBranchQuery(e.target.value)}
+            title={
+              matcher.error ||
+              (filterMode === 'regex' ? dict.branchFilterRegexHint : dict.branchFilterGlobHint)
+            }
+          />
+          {branchQuery && (
             <button
-              key={b.name}
               type="button"
-              className={`orbit-tree-item ${selectedBranches.includes(b.shortName) ? 'selected' : ''}`}
-              onClick={() => selectBranchFilter(b.shortName)}
-              onDoubleClick={() => !b.current && postToExtension({ type: 'checkout', target: b.name })}
-              onContextMenu={(e) => openBranchMenu(e, b)}
-              title={`${b.shortName} (double-click to checkout)`}
+              className="orbit-branch-clear-btn"
+              onClick={() => setBranchQuery('')}
+              title={dict.clearFilters}
             >
-              <span className="orbit-tree-label">
-                {b.current ? <span className="orbit-current-star">●</span> : <span className="orbit-branch-icon">⎇</span>}
-                {b.shortName}
-              </span>
-              {(b.ahead > 0 || b.behind > 0) && (
-                <span className="orbit-mini-badge">
-                  {b.ahead > 0 ? `↑${b.ahead}` : ''}
-                  {b.behind > 0 ? `↓${b.behind}` : ''}
-                </span>
-              )}
+              ✕
             </button>
-          ))}
+          )}
+          <button
+            type="button"
+            className={`orbit-mode-chip ${filterMode === 'glob' ? 'active' : ''}`}
+            onClick={() => setFilterMode('glob')}
+            title={dict.branchFilterGlobHint}
+          >
+            *
+          </button>
+          <button
+            type="button"
+            className={`orbit-mode-chip ${filterMode === 'regex' ? 'active' : ''}`}
+            onClick={() => setFilterMode('regex')}
+            title={dict.branchFilterRegexHint}
+          >
+            .*
+          </button>
+        </div>
+        {matcher.error && <div className="orbit-branch-filter-error">{matcher.error}</div>}
       </div>
 
-      {/* Remote Branches */}
-      <div className="orbit-tree-section">
-        <div className="orbit-tree-header" onClick={() => toggle('remote')}>
-          <span>{collapsed.remote ? '▸' : '▾'} {dict.remoteBranches}</span>
-          <span className="orbit-count">{remoteBranches.length}</span>
-        </div>
-        {!collapsed.remote &&
-          remoteBranches.map((b) => (
-            <button
-              key={b.name}
-              type="button"
-              className={`orbit-tree-item ${selectedBranches.includes(b.shortName) ? 'selected' : ''}`}
-              onClick={() => selectBranchFilter(b.shortName)}
-              onDoubleClick={() => postToExtension({ type: 'checkout', target: b.name })}
-              onContextMenu={(e) => openBranchMenu(e, b)}
-            >
-              <span className="orbit-tree-label">☁ {b.shortName}</span>
-            </button>
-          ))}
-      </div>
+      {/* Scrollable Tree Content */}
+      <div className="orbit-left-scroll">
+        <button
+          type="button"
+          className={`orbit-tree-item all-branches ${selectedBranches.length === 0 ? 'selected' : ''}`}
+          onClick={() => selectBranchFilter(undefined)}
+        >
+          <span>◎ {dict.allBranches}</span>
+        </button>
 
-      {/* Tags */}
-      <div className="orbit-tree-section">
-        <div className="orbit-tree-header" onClick={() => toggle('tags')}>
-          <span>{collapsed.tags ? '▸' : '▾'} {dict.tags}</span>
-          <span className="orbit-count">{state.tags.length}</span>
-        </div>
-        {!collapsed.tags &&
-          state.tags.map((tag) => (
-            <button
-              key={tag.name}
-              type="button"
-              className={`orbit-tree-item ${selectedBranches.includes(tag.name) ? 'selected' : ''}`}
-              onClick={() => selectBranchFilter(tag.name)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onOpenContextMenu(e.clientX, e.clientY, [
-                  {
-                    label: dict.ctxCheckout,
-                    onClick: () => postToExtension({ type: 'checkout', target: tag.name }),
-                  },
-                  {
-                    label: dict.ctxDeleteTag,
-                    danger: true,
-                    onClick: () => postToExtension({ type: 'deleteTag', name: tag.name }),
-                  },
-                ]);
-              }}
-            >
-              <span className="orbit-tree-label">🏷 {tag.name}</span>
-            </button>
-          ))}
-      </div>
+        {matcher.isActive && !matcher.error && totalMatches === 0 && (
+          <div className="orbit-muted pad">{dict.noMatchingBranches}</div>
+        )}
 
-      {/* Stashes */}
-      <div className="orbit-tree-section">
-        <div className="orbit-tree-header" onClick={() => toggle('stashes')}>
-          <span>{collapsed.stashes ? '▸' : '▾'} {dict.stashes}</span>
-          <span className="orbit-count">{state.stashes.length}</span>
-        </div>
-        {!collapsed.stashes &&
-          state.stashes.map((st) => (
-            <button
-              key={st.ref}
-              type="button"
-              className="orbit-tree-item"
-              onClick={() => postToExtension({ type: 'selectCommit', sha: st.sha })}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onOpenContextMenu(e.clientX, e.clientY, [
-                  {
-                    label: dict.ctxStashPop,
-                    onClick: () => postToExtension({ type: 'stashAction', index: st.index, action: 'pop' }),
-                  },
-                  {
-                    label: dict.ctxStashApply,
-                    onClick: () => postToExtension({ type: 'stashAction', index: st.index, action: 'apply' }),
-                  },
-                  { separator: true },
-                  {
-                    label: dict.ctxStashDrop,
-                    danger: true,
-                    onClick: () => postToExtension({ type: 'stashAction', index: st.index, action: 'drop' }),
-                  },
-                ]);
-              }}
-              title={`${st.ref}: ${st.message}`}
-            >
-              <span className="orbit-tree-label">📦 {st.message}</span>
-              <span className="orbit-mini-badge">{`#${st.index}`}</span>
-            </button>
-          ))}
-      </div>
-
-      {/* Submodules */}
-      {state.submodules.length > 0 && (
+        {/* Local Branches */}
         <div className="orbit-tree-section">
-          <div className="orbit-tree-header" onClick={() => toggle('submodules')}>
-            <span>{collapsed.submodules ? '▸' : '▾'} {dict.submodules}</span>
-            <button
-              type="button"
-              className="orbit-inline-action"
-              title={dict.ctxSubmoduleUpdate}
-              onClick={(e) => {
-                e.stopPropagation();
-                postToExtension({ type: 'submoduleAction', action: 'update' });
-              }}
-            >
-              ↻
-            </button>
+          <div className="orbit-tree-header" onClick={() => toggle('local')}>
+            <span>{!isLocalOpen ? '▸' : '▾'} {dict.localBranches}</span>
+            <span className="orbit-count">
+              {formatSectionCount(localBranches.length, allLocalBranches.length)}
+            </span>
           </div>
-          {!collapsed.submodules &&
-            state.submodules.map((sub) => (
+          {isLocalOpen &&
+            localBranches.map((b) => (
               <button
-                key={sub.path}
+                key={b.name}
                 type="button"
-                className="orbit-tree-item submodule-row"
-                onClick={() => {
-                  if (sub.status !== 'uninitialized') {
-                    postToExtension({ type: 'selectRepo', repoPath: sub.fullPath });
-                  } else {
-                    postToExtension({ type: 'submoduleAction', submodulePath: sub.path, action: 'update' });
-                  }
-                }}
-                onContextMenu={(e) => openSubmoduleMenu(e, sub)}
-                title={`${sub.path} (${sub.sha.slice(0, 7)})`}
+                className={`orbit-tree-item ${selectedBranches.includes(b.shortName) ? 'selected' : ''}`}
+                onClick={() => selectBranchFilter(b.shortName)}
+                onDoubleClick={() => !b.current && postToExtension({ type: 'checkout', target: b.name })}
+                onContextMenu={(e) => openBranchMenu(e, b)}
+                title={`${b.shortName} (double-click to checkout)`}
               >
-                <span className="orbit-tree-label">🧩 {sub.path}</span>
-                <span className={`orbit-sub-badge ${sub.status}`}>{submoduleBadgeLabel(sub.status)}</span>
+                <span className="orbit-tree-label">
+                  {b.current ? (
+                    <span className="orbit-current-star">●</span>
+                  ) : (
+                    <span className="orbit-branch-icon">⎇</span>
+                  )}
+                  {b.shortName}
+                </span>
+                {(b.ahead > 0 || b.behind > 0) && (
+                  <span className="orbit-mini-badge">
+                    {b.ahead > 0 ? `↑${b.ahead}` : ''}
+                    {b.behind > 0 ? `↓${b.behind}` : ''}
+                  </span>
+                )}
               </button>
             ))}
         </div>
-      )}
+
+        {/* Remote Branches */}
+        <div className="orbit-tree-section">
+          <div className="orbit-tree-header" onClick={() => toggle('remote')}>
+            <span>{!isRemoteOpen ? '▸' : '▾'} {dict.remoteBranches}</span>
+            <span className="orbit-count">
+              {formatSectionCount(remoteBranches.length, allRemoteBranches.length)}
+            </span>
+          </div>
+          {isRemoteOpen &&
+            remoteBranches.map((b) => (
+              <button
+                key={b.name}
+                type="button"
+                className={`orbit-tree-item ${selectedBranches.includes(b.shortName) ? 'selected' : ''}`}
+                onClick={() => selectBranchFilter(b.shortName)}
+                onDoubleClick={() => postToExtension({ type: 'checkout', target: b.name })}
+                onContextMenu={(e) => openBranchMenu(e, b)}
+              >
+                <span className="orbit-tree-label">☁ {b.shortName}</span>
+              </button>
+            ))}
+        </div>
+
+        {/* Tags */}
+        <div className="orbit-tree-section">
+          <div className="orbit-tree-header" onClick={() => toggle('tags')}>
+            <span>{!isTagsOpen ? '▸' : '▾'} {dict.tags}</span>
+            <span className="orbit-count">
+              {formatSectionCount(filteredTags.length, state.tags.length)}
+            </span>
+          </div>
+          {isTagsOpen &&
+            filteredTags.map((tag) => (
+              <button
+                key={tag.name}
+                type="button"
+                className={`orbit-tree-item ${selectedBranches.includes(tag.name) ? 'selected' : ''}`}
+                onClick={() => selectBranchFilter(tag.name)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onOpenContextMenu(e.clientX, e.clientY, [
+                    {
+                      label: dict.ctxCheckout,
+                      onClick: () => postToExtension({ type: 'checkout', target: tag.name }),
+                    },
+                    {
+                      label: dict.ctxDeleteTag,
+                      danger: true,
+                      onClick: () => postToExtension({ type: 'deleteTag', name: tag.name }),
+                    },
+                  ]);
+                }}
+              >
+                <span className="orbit-tree-label">🏷 {tag.name}</span>
+              </button>
+            ))}
+        </div>
+
+        {/* Stashes */}
+        <div className="orbit-tree-section">
+          <div className="orbit-tree-header" onClick={() => toggle('stashes')}>
+            <span>{collapsed.stashes ? '▸' : '▾'} {dict.stashes}</span>
+            <span className="orbit-count">{state.stashes.length}</span>
+          </div>
+          {!collapsed.stashes &&
+            state.stashes.map((st) => (
+              <button
+                key={st.ref}
+                type="button"
+                className="orbit-tree-item"
+                onClick={() => postToExtension({ type: 'selectCommit', sha: st.sha })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onOpenContextMenu(e.clientX, e.clientY, [
+                    {
+                      label: dict.ctxStashPop,
+                      onClick: () => postToExtension({ type: 'stashAction', index: st.index, action: 'pop' }),
+                    },
+                    {
+                      label: dict.ctxStashApply,
+                      onClick: () => postToExtension({ type: 'stashAction', index: st.index, action: 'apply' }),
+                    },
+                    { separator: true },
+                    {
+                      label: dict.ctxStashDrop,
+                      danger: true,
+                      onClick: () => postToExtension({ type: 'stashAction', index: st.index, action: 'drop' }),
+                    },
+                  ]);
+                }}
+                title={`${st.ref}: ${st.message}`}
+              >
+                <span className="orbit-tree-label">📦 {st.message}</span>
+                <span className="orbit-mini-badge">{`#${st.index}`}</span>
+              </button>
+            ))}
+        </div>
+
+        {/* Submodules */}
+        {state.submodules.length > 0 && (
+          <div className="orbit-tree-section">
+            <div className="orbit-tree-header" onClick={() => toggle('submodules')}>
+              <span>{collapsed.submodules ? '▸' : '▾'} {dict.submodules}</span>
+              <button
+                type="button"
+                className="orbit-inline-action"
+                title={dict.ctxSubmoduleUpdate}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  postToExtension({ type: 'submoduleAction', action: 'update' });
+                }}
+              >
+                ↻
+              </button>
+            </div>
+            {!collapsed.submodules &&
+              state.submodules.map((sub) => (
+                <button
+                  key={sub.path}
+                  type="button"
+                  className="orbit-tree-item submodule-row"
+                  onClick={() => {
+                    if (sub.status !== 'uninitialized') {
+                      postToExtension({ type: 'selectRepo', repoPath: sub.fullPath });
+                    } else {
+                      postToExtension({ type: 'submoduleAction', submodulePath: sub.path, action: 'update' });
+                    }
+                  }}
+                  onContextMenu={(e) => openSubmoduleMenu(e, sub)}
+                  title={`${sub.path} (${sub.sha.slice(0, 7)})`}
+                >
+                  <span className="orbit-tree-label">🧩 {sub.path}</span>
+                  <span className={`orbit-sub-badge ${sub.status}`}>{submoduleBadgeLabel(sub.status)}</span>
+                </button>
+              ))}
+          </div>
+        )}
+      </div>
     </aside>
   );
 };

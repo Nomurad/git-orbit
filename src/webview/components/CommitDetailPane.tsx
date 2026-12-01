@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { t } from '../../shared/i18n';
 import type { LocaleCode } from '../../shared/protocol';
 import type { ChangedFile, CommitDetails } from '../../shared/types';
@@ -39,14 +39,46 @@ function buildFileTree(files: ChangedFile[]): FileTreeNode {
   return root;
 }
 
+function collectDirPaths(node: FileTreeNode, out: string[] = []): string[] {
+  for (const child of node.children.values()) {
+    if (!child.file && child.children.size > 0) {
+      out.push(child.fullPath);
+      collectDirPaths(child, out);
+    }
+  }
+  return out;
+}
+
 export const CommitDetailPane: React.FC<CommitDetailPaneProps> = ({ details, locale }) => {
   const dict = t(locale);
   const [viewMode, setViewMode] = useState<'flat' | 'tree'>('flat');
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setCollapsedDirs(new Set());
+  }, [details?.sha]);
 
   const treeRoot = useMemo(
     () => (details ? buildFileTree(details.files) : undefined),
     [details],
   );
+
+  const allDirPaths = useMemo(
+    () => (treeRoot ? collectDirPaths(treeRoot) : []),
+    [treeRoot],
+  );
+
+  const toggleDir = (dirPath: string) => {
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) {
+        next.delete(dirPath);
+      } else {
+        next.add(dirPath);
+      }
+      return next;
+    });
+  };
 
   if (!details) {
     return (
@@ -86,16 +118,25 @@ export const CommitDetailPane: React.FC<CommitDetailPaneProps> = ({ details, loc
           </button>,
         );
       } else {
+        const isCollapsed = collapsedDirs.has(entry.fullPath);
         items.push(
-          <div
+          <button
             key={entry.fullPath}
+            type="button"
             className="orbit-dir-row"
+            aria-expanded={!isCollapsed}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
+            onClick={() => toggleDir(entry.fullPath)}
+            title={entry.fullPath}
           >
-            📁 {entry.name}
-          </div>,
+            <span className="orbit-dir-chevron">{isCollapsed ? '▸' : '▾'}</span>
+            <span>📁</span>
+            <span className="orbit-file-name">{entry.name}</span>
+          </button>,
         );
-        items.push(...renderTreeNodes(entry, depth + 1));
+        if (!isCollapsed) {
+          items.push(...renderTreeNodes(entry, depth + 1));
+        }
       }
     }
     return items;
@@ -133,6 +174,22 @@ export const CommitDetailPane: React.FC<CommitDetailPaneProps> = ({ details, loc
           {dict.changedFiles} ({details.files.length})
         </span>
         <div className="orbit-view-toggle">
+          {viewMode === 'tree' && allDirPaths.length > 0 && (
+            <button
+              type="button"
+              className="orbit-toggle-btn"
+              onClick={() =>
+                setCollapsedDirs(
+                  collapsedDirs.size === allDirPaths.length ? new Set() : new Set(allDirPaths),
+                )
+              }
+              title={
+                collapsedDirs.size === allDirPaths.length ? 'Unfold all folders' : 'Fold all folders'
+              }
+            >
+              {collapsedDirs.size === allDirPaths.length ? '⊞' : '⊟'}
+            </button>
+          )}
           <button
             type="button"
             className={`orbit-toggle-btn ${viewMode === 'flat' ? 'active' : ''}`}

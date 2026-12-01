@@ -304,10 +304,104 @@ textarea {
   width: 100%;
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+}
+
+.orbit-branch-filter-bar {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  flex-shrink: 0;
+}
+
+.orbit-branch-filter-box {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 3px 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.32));
+  background: var(--vscode-input-background);
+}
+
+.orbit-branch-filter-box:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+
+.orbit-branch-filter-box.has-error {
+  border-color: var(--vscode-inputValidation-errorBorder, #f87171);
+}
+
+.orbit-branch-filter-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--vscode-input-foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+.orbit-branch-clear-btn {
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  font-size: 11px;
+  opacity: 0.65;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orbit-branch-clear-btn:hover {
+  opacity: 1;
+}
+
+.orbit-mode-chip {
+  height: 18px;
+  min-width: 20px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.6;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orbit-mode-chip:hover {
+  opacity: 0.9;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
+}
+
+.orbit-mode-chip.active {
+  opacity: 1;
+  background: var(--vscode-inputOption-activeBackground, rgba(56, 189, 248, 0.22));
+  border-color: var(--vscode-inputOption-activeBorder, rgba(56, 189, 248, 0.55));
+  color: var(--vscode-inputOption-activeForeground, #7dd3fc);
+}
+
+.orbit-branch-filter-error {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: #f87171;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-left-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 0;
-  user-select: none;
 }
 
 .orbit-tree-section {
@@ -907,9 +1001,33 @@ textarea {
 }
 
 .orbit-dir-row {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   padding: 3px 10px;
-  font-size: 11.5px;
-  opacity: 0.78;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.88;
+  user-select: none;
+  overflow: hidden;
+}
+
+.orbit-dir-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.orbit-dir-chevron {
+  width: 10px;
+  display: inline-flex;
+  justify-content: center;
+  font-size: 11px;
+  opacity: 0.75;
+  flex-shrink: 0;
 }
 
 .orbit-file-name {
