@@ -53,6 +53,129 @@ textarea {
   gap: 6px;
 }
 
+/* Searchable Repository Selector */
+.orbit-repo-picker {
+  position: relative;
+}
+
+.orbit-repo-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: 260px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  color: var(--vscode-dropdown-foreground, inherit);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.orbit-repo-trigger:hover,
+.orbit-repo-trigger.open {
+  border-color: var(--vscode-focusBorder, #38bdf8);
+}
+
+.orbit-repo-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-repo-count-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.25);
+  flex-shrink: 0;
+}
+
+.orbit-caret {
+  font-size: 10px;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.orbit-single-repo-label {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+  padding: 0 4px;
+}
+
+.orbit-repo-popover {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  z-index: 250;
+  width: 300px;
+  border-radius: 6px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-menu-foreground, inherit);
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.4)));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.orbit-repo-search-wrap {
+  padding: 6px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.22));
+}
+
+.orbit-repo-search-input {
+  width: 100%;
+}
+
+.orbit-repo-options-list {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.orbit-repo-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.orbit-repo-option.highlighted,
+.orbit-repo-option:hover {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground));
+  color: var(--vscode-menu-selectionForeground, inherit);
+}
+
+.orbit-repo-option.current {
+  font-weight: 600;
+}
+
+.orbit-repo-option-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .orbit-branch-indicator {
   display: inline-flex;
   align-items: center;

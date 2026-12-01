@@ -9,5 +9,6 @@
   "cmd.openOutput": "Show Git Orbit Output Log",
   "config.autoFetch.enabled": "Enable periodic background git fetch.",
   "config.autoFetch.intervalMinutes": "Interval in minutes for background git fetch when autoFetch is enabled.",
+  "config.repositoryScanDepth": "Maximum directory depth to scan for Git repositories under each workspace folder (default: 2).",
   "config.log.pageSize": "Number of commits loaded per batch in the commit graph."
 }

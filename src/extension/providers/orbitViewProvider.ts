@@ -11,6 +11,12 @@ import {
 } from '../../shared/types';
 import { GitCommandError, type GitExecutor } from '../git/gitExecutor';
 import {
+  findMatchingRepo,
+  LastRepoStore,
+  normalizeRepoPath,
+  type MementoLike,
+} from '../git/lastRepoStore';
+import {
   getBranches,
   getCommitDetails,
   getCommitLog,
@@ -57,12 +63,15 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
   private readonly watcher: RepoWatcher;
   private readonly rebasePanelManager: RebasePanelManager;
+  private readonly lastRepoStore: LastRepoStore;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly executor: GitExecutor,
     private readonly outputChannel: vscode.OutputChannel,
+    workspaceState?: MementoLike,
   ) {
+    this.lastRepoStore = new LastRepoStore(workspaceState);
     this.watcher = new RepoWatcher(this.executor, () => {
       if (!this.isMutating) {
         void this.refreshState();
@@ -98,17 +107,42 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     });
   }
 
-  async refreshReposAndState(): Promise<void> {
-    this.repos = await discoverWorkspaceRepos(this.executor);
+  private async ensureActiveRepo(): Promise<string | undefined> {
     if (this.repos.length === 0) {
       this.activeRepoPath = undefined;
-      this.post({ type: 'noRepo' });
-      return;
+      return undefined;
     }
 
-    if (!this.activeRepoPath || !this.repos.some((r) => r.path === this.activeRepoPath)) {
-      this.activeRepoPath = this.repos[0].path;
-      await this.watcher.watchRepository(this.activeRepoPath);
+    const existingMatch = findMatchingRepo(this.repos, this.activeRepoPath);
+    if (existingMatch) {
+      this.activeRepoPath = existingMatch;
+      return existingMatch;
+    }
+
+    const resolved = this.lastRepoStore.resolveInitialRepo(this.repos);
+    if (!resolved) {
+      this.activeRepoPath = undefined;
+      return undefined;
+    }
+
+    const previousRepo = this.activeRepoPath;
+    this.activeRepoPath = resolved;
+    if (previousRepo && previousRepo !== resolved) {
+      this.loadedCommits = [];
+      this.selectedSha = undefined;
+      this.filter = {};
+    }
+    await this.lastRepoStore.saveLastRepo(resolved);
+    await this.watcher.watchRepository(resolved);
+    return resolved;
+  }
+
+  async refreshReposAndState(): Promise<void> {
+    this.repos = await discoverWorkspaceRepos(this.executor);
+    const activeRepo = await this.ensureActiveRepo();
+    if (!activeRepo) {
+      this.post({ type: 'noRepo' });
+      return;
     }
 
     await this.refreshState();
@@ -141,20 +175,10 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       return;
     }
 
-    if (!this.activeRepoPath) {
-      this.repos = await discoverWorkspaceRepos(this.executor);
-      if (this.repos.length === 0) {
-        this.post({ type: 'noRepo' });
-        return;
-      }
-      this.activeRepoPath = this.repos[0].path;
-      await this.watcher.watchRepository(this.activeRepoPath);
-    } else {
-      // Keep repo list fresh (e.g., newly initialized submodules or branch shifts)
+    if (this.repos.length === 0) {
       this.repos = await discoverWorkspaceRepos(this.executor);
     }
-
-    const repoPath = this.activeRepoPath;
+    const repoPath = await this.ensureActiveRepo();
     if (!repoPath) {
       this.post({ type: 'noRepo' });
       return;
@@ -229,6 +253,13 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
       this.loadedCommits = nextCommits;
 
+      // Update active repo summary in cached repo list
+      this.repos = this.repos.map((r) =>
+        r.path === repoPath
+          ? { ...r, currentBranch: currentBranchObj?.shortName ?? null, headSha }
+          : r,
+      );
+
       const state: RepositoryState = {
         repos: this.repos,
         activeRepoPath: repoPath,
@@ -292,14 +323,21 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         await this.refreshReposAndState();
         return;
 
-      case 'selectRepo':
-        this.activeRepoPath = msg.repoPath;
+      case 'selectRepo': {
+        const nextRepoPath =
+          findMatchingRepo(this.repos, msg.repoPath) ?? normalizeRepoPath(msg.repoPath);
+        if (!nextRepoPath) {
+          return;
+        }
+        this.activeRepoPath = nextRepoPath;
         this.loadedCommits = [];
         this.selectedSha = undefined;
         this.filter = {};
-        await this.watcher.watchRepository(msg.repoPath);
+        await this.lastRepoStore.saveLastRepo(nextRepoPath);
+        await this.watcher.watchRepository(nextRepoPath);
         await this.refreshState();
         return;
+      }
 
       case 'setFilter':
         this.filter = msg.filter;

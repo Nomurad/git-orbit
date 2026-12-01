@@ -1,8 +1,7 @@
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { RepoInfo } from '../../shared/types';
 import { GitExecutor, type GitBinaryConfig } from './gitExecutor';
-import { getBranches, getSubmodules } from './logParser';
+import { scanWorkspaceGitRepositories } from './repoScanner';
 
 interface VsCodeGitExtensionExports {
   getAPI(version: 1): {
@@ -32,93 +31,43 @@ export function createVsCodeGitExecutor(outputChannel: vscode.OutputChannel): Gi
   });
 }
 
-function normalizeFsPath(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.charAt(0).toLowerCase() + resolved.slice(1) : resolved;
-}
-
-export async function discoverWorkspaceRepos(executor: GitExecutor): Promise<RepoInfo[]> {
+export async function discoverWorkspaceRepos(_executor: GitExecutor): Promise<RepoInfo[]> {
   const folders = vscode.workspace.workspaceFolders ?? [];
-  const seen = new Set<string>();
-  const repos: RepoInfo[] = [];
+  const workspaceRoots = folders.map((f) => f.uri.fsPath);
+  const scanDepth = vscode.workspace
+    .getConfiguration('gitOrbit')
+    .get<number>('repositoryScanDepth', 2);
 
-  const candidatePaths: string[] = folders.map((f) => f.uri.fsPath);
-
+  const extraRepos: string[] = [];
   try {
     const ext = vscode.extensions.getExtension<VsCodeGitExtensionExports>('vscode.git');
     if (ext?.isActive) {
       for (const r of ext.exports.getAPI(1).repositories) {
-        candidatePaths.push(r.rootUri.fsPath);
+        extraRepos.push(r.rootUri.fsPath);
       }
     }
   } catch {
     // ignore
   }
 
-  for (const folderPath of candidatePaths) {
-    const topRes = await executor.exec(['rev-parse', '--show-toplevel'], {
-      cwd: folderPath,
-      allowNonZeroExit: true,
-    });
-    if (topRes.exitCode !== 0) {
-      continue;
+  // If workspace folder itself is inside a parent Git repo (e.g. opened a subfolder of a repo), check git rev-parse
+  if (workspaceRoots.length > 0) {
+    const firstScanned = scanWorkspaceGitRepositories(workspaceRoots, scanDepth, extraRepos);
+    if (firstScanned.length > 0) {
+      return firstScanned;
     }
-    const rootPath = normalizeFsPath(topRes.stdout.trim());
-    if (seen.has(rootPath)) {
-      continue;
-    }
-    seen.add(rootPath);
 
-    const headInfo = await readHeadSummary(executor, rootPath);
-    repos.push({
-      path: rootPath,
-      name: path.basename(rootPath),
-      isSubmodule: false,
-      currentBranch: headInfo.currentBranch,
-      headSha: headInfo.headSha,
-    });
-
-    // Also include initialized submodules so user can switch directly
-    const submodules = await getSubmodules(executor, rootPath);
-    for (const sub of submodules) {
-      if (sub.status === 'uninitialized') {
-        continue;
-      }
-      const subNorm = normalizeFsPath(sub.fullPath);
-      if (seen.has(subNorm)) {
-        continue;
-      }
-      seen.add(subNorm);
-      const subHead = await readHeadSummary(executor, subNorm);
-      repos.push({
-        path: subNorm,
-        name: `${path.basename(rootPath)} / ${sub.path}`,
-        isSubmodule: true,
-        parentPath: rootPath,
-        currentBranch: subHead.currentBranch,
-        headSha: subHead.headSha,
+    for (const folderPath of workspaceRoots) {
+      const topRes = await _executor.exec(['rev-parse', '--show-toplevel'], {
+        cwd: folderPath,
+        allowNonZeroExit: true,
       });
+      if (topRes.exitCode === 0 && topRes.stdout.trim()) {
+        extraRepos.push(topRes.stdout.trim());
+      }
     }
+    return scanWorkspaceGitRepositories([], scanDepth, extraRepos);
   }
 
-  return repos;
-}
-
-async function readHeadSummary(
-  executor: GitExecutor,
-  repoPath: string,
-): Promise<{ currentBranch: string | null; headSha: string | null }> {
-  const branches = await getBranches(executor, repoPath);
-  const current = branches.find((b) => b.current);
-  if (current) {
-    return { currentBranch: current.shortName, headSha: current.sha };
-  }
-  const headRes = await executor.exec(['rev-parse', '--verify', 'HEAD'], {
-    cwd: repoPath,
-    allowNonZeroExit: true,
-  });
-  return {
-    currentBranch: null,
-    headSha: headRes.exitCode === 0 ? headRes.stdout.trim() : null,
-  };
+  return [];
 }

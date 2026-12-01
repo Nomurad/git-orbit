@@ -89,6 +89,13 @@
           "minimum": 1,
           "description": "%config.autoFetch.intervalMinutes%"
         },
+        "gitOrbit.repositoryScanDepth": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 6,
+          "description": "%config.repositoryScanDepth%"
+        },
         "gitOrbit.log.pageSize": {
           "type": "number",
           "default": 300,

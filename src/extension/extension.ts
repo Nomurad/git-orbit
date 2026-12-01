@@ -8,7 +8,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const executor = createVsCodeGitExecutor(outputChannel);
 
   const contentProvider = new GitOrbitContentProvider(executor);
-  const orbitProvider = new OrbitViewProvider(context.extensionUri, executor, outputChannel);
+  const orbitProvider = new OrbitViewProvider(
+    context.extensionUri,
+    executor,
+    outputChannel,
+    context.workspaceState,
+  );
 
   context.subscriptions.push(
     outputChannel,
@@ -33,6 +38,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       void orbitProvider.refreshReposAndState();
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('gitOrbit.repositoryScanDepth')) {
+        void orbitProvider.refreshReposAndState();
+      }
     }),
   );
 }
