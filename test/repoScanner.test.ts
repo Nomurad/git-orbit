@@ -55,4 +55,40 @@ describe('scanWorkspaceGitRepositories', () => {
     const depth3 = scanWorkspaceGitRepositories([parentFolder], 3);
     expect(depth3.map((r) => r.name)).toContain('a/b/too-deep');
   });
+
+  it('detects only direct 1st-level submodules by default even if nested submodules exist in extraRepoRoots', async () => {
+    const ws = makeTempDir();
+    const parentRepo = path.join(ws, 'parent');
+    const sub1 = path.join(parentRepo, 'libs', 'sub1');
+    const sub2 = path.join(sub1, 'nested', 'sub2');
+
+    await initMiniRepo(parentRepo, 'main');
+    await initMiniRepo(sub1, 'main');
+    await initMiniRepo(sub2, 'main');
+
+    fs.writeFileSync(
+      path.join(parentRepo, '.gitmodules'),
+      '[submodule "sub1"]\n\tpath = libs/sub1\n\turl = https://example.com/sub1.git\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(sub1, '.gitmodules'),
+      '[submodule "sub2"]\n\tpath = nested/sub2\n\turl = https://example.com/sub2.git\n',
+      'utf8',
+    );
+
+    // Simulate vscode.git reporting both sub2 and sub1 in extraRepoRoots
+    const defaultScan = scanWorkspaceGitRepositories([parentRepo], 2, [sub2, sub1], false);
+    expect(defaultScan.map((r) => ({ name: r.name, isSubmodule: r.isSubmodule }))).toEqual([
+      { name: 'parent', isSubmodule: false },
+      { name: 'parent / libs/sub1', isSubmodule: true },
+    ]);
+
+    const recursiveScan = scanWorkspaceGitRepositories([parentRepo], 2, [sub2, sub1], true);
+    expect(recursiveScan.map((r) => ({ name: r.name, isSubmodule: r.isSubmodule }))).toEqual([
+      { name: 'parent', isSubmodule: false },
+      { name: 'parent / libs/sub1', isSubmodule: true },
+      { name: 'parent / libs/sub1 / nested/sub2', isSubmodule: true },
+    ]);
+  });
 });

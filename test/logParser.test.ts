@@ -18,6 +18,7 @@ import {
   resolveLogBranchRefs,
 } from '../src/extension/git/logParser';
 import {
+  buildSubmoduleActionArgs,
   gitCreateBranch,
   gitCreateTag,
   gitMerge,
@@ -449,5 +450,35 @@ describe('logParser & operations real Git integration', () => {
     expect(subjects).toContain('Commit on branch B');
     expect(subjects).toContain('Shared base commit');
     expect(subjects).not.toContain('Commit on branch C');
+  });
+
+  it('omits --recursive from submodule update/sync args unless recursive option is explicitly enabled', () => {
+    expect(buildSubmoduleActionArgs('init', 'libs/sub1')).toEqual([
+      'submodule',
+      'init',
+      '--',
+      'libs/sub1',
+    ]);
+    expect(buildSubmoduleActionArgs('update', 'libs/sub1')).toEqual([
+      'submodule',
+      'update',
+      '--init',
+      '--',
+      'libs/sub1',
+    ]);
+    expect(buildSubmoduleActionArgs('sync')).toEqual(['submodule', 'sync']);
+    expect(buildSubmoduleActionArgs('update', 'libs/sub1', { recursive: true })).toEqual([
+      'submodule',
+      'update',
+      '--init',
+      '--recursive',
+      '--',
+      'libs/sub1',
+    ]);
+    expect(buildSubmoduleActionArgs('sync', undefined, { recursive: true })).toEqual([
+      'submodule',
+      'sync',
+      '--recursive',
+    ]);
   });
 });

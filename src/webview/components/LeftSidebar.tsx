@@ -640,11 +640,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
                   key={sub.path}
                   type="button"
                   className="orbit-tree-item submodule-row"
-                  onClick={() => {
+                  onClick={(e) => {
                     if (sub.status !== 'uninitialized') {
                       postToExtension({ type: 'selectRepo', repoPath: sub.fullPath });
                     } else {
-                      postToExtension({ type: 'submoduleAction', submodulePath: sub.path, action: 'update' });
+                      openSubmoduleMenu(e, sub);
                     }
                   }}
                   onContextMenu={(e) => openSubmoduleMenu(e, sub)}

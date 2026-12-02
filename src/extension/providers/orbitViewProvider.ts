@@ -711,8 +711,16 @@ export class OrbitViewProvider
       );
       this.updateEditorPanelTitle(session);
 
+      const recursiveSubmodules = vscode.workspace
+        .getConfiguration('gitOrbit')
+        .get<boolean>('submodule.recursive', false);
+      const activeRepoInfo = this.repos.find((r) => r.path === repoPath);
+      const shouldScanSubmodules =
+        fs.existsSync(path.join(repoPath, '.gitmodules')) &&
+        (recursiveSubmodules || !activeRepoInfo?.isSubmodule);
+
       let workingTree = cached?.workingTree ?? { staged: 0, unstaged: 0, untracked: 0 };
-      let submodules: SubmoduleInfo[] = cached?.submodules ?? [];
+      let submodules: SubmoduleInfo[] = shouldScanSubmodules ? (cached?.submodules ?? []) : [];
       let inProgress = getInProgressOperationSync(repoPath, cached?.inProgress.conflictedFiles ?? []);
 
       const buildState = (): RepositoryState => ({
@@ -776,9 +784,8 @@ export class OrbitViewProvider
       }
 
       // Phase 2: Non-blocking Background Hydration (working tree status + submodules)
-      const hasGitmodules = fs.existsSync(path.join(repoPath, '.gitmodules'));
       const wtPromise = getWorkingTreeStatus(this.executor, repoPath);
-      const subPromise = hasGitmodules
+      const subPromise = shouldScanSubmodules
         ? getSubmodules(this.executor, repoPath)
         : Promise.resolve<SubmoduleInfo[]>([]);
 
@@ -843,7 +850,7 @@ export class OrbitViewProvider
         }
       });
 
-      const subTask = hasGitmodules
+      const subTask = shouldScanSubmodules
         ? subPromise.then(async (nextSubmodules) => {
             await wtTask.catch(() => {});
             if (
@@ -1248,7 +1255,12 @@ export class OrbitViewProvider
         const repoPath = session.activeRepoPath;
         this.beginRepoMutation(repoPath, `Submodule ${msg.action}`);
         try {
-          await gitSubmoduleAction(this.executor, repoPath, msg.action, msg.submodulePath);
+          const recursiveSubmodules = vscode.workspace
+            .getConfiguration('gitOrbit')
+            .get<boolean>('submodule.recursive', false);
+          await gitSubmoduleAction(this.executor, repoPath, msg.action, msg.submodulePath, {
+            recursive: recursiveSubmodules,
+          });
           await this.discoverRepos(true);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

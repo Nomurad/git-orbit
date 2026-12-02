@@ -56,7 +56,10 @@ export function activate(context: vscode.ExtensionContext): void {
       void orbitProvider.refreshReposAndState();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('gitOrbit.repositoryScanDepth')) {
+      if (
+        e.affectsConfiguration('gitOrbit.repositoryScanDepth') ||
+        e.affectsConfiguration('gitOrbit.submodule.recursive')
+      ) {
         void orbitProvider.refreshReposAndState();
       }
       if (

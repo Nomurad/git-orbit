@@ -206,22 +206,24 @@ export async function gitStashAction(
   await executor.exec(['stash', action, `stash@{${index}}`], { cwd: repoPath });
 }
 
-export async function gitSubmoduleAction(
-  executor: GitExecutor,
-  repoPath: string,
+export function buildSubmoduleActionArgs(
   action: 'init' | 'update' | 'sync' | 'remoteUpdate',
   submodulePath?: string,
-): Promise<void> {
+  options: { recursive?: boolean } = {},
+): string[] {
+  const recursive = Boolean(options.recursive);
   let args: string[];
   switch (action) {
     case 'init':
       args = ['submodule', 'init'];
       break;
     case 'update':
-      args = ['submodule', 'update', '--init', '--recursive'];
+      args = recursive
+        ? ['submodule', 'update', '--init', '--recursive']
+        : ['submodule', 'update', '--init'];
       break;
     case 'sync':
-      args = ['submodule', 'sync', '--recursive'];
+      args = recursive ? ['submodule', 'sync', '--recursive'] : ['submodule', 'sync'];
       break;
     case 'remoteUpdate':
       args = ['submodule', 'update', '--init', '--remote'];
@@ -230,6 +232,17 @@ export async function gitSubmoduleAction(
   if (submodulePath) {
     args.push('--', submodulePath);
   }
+  return args;
+}
+
+export async function gitSubmoduleAction(
+  executor: GitExecutor,
+  repoPath: string,
+  action: 'init' | 'update' | 'sync' | 'remoteUpdate',
+  submodulePath?: string,
+  options: { recursive?: boolean } = {},
+): Promise<void> {
+  const args = buildSubmoduleActionArgs(action, submodulePath, options);
   await executor.exec(args, { cwd: repoPath });
 }
 

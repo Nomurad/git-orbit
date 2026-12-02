@@ -123,6 +123,11 @@ function formatRepoDisplayName(repoRoot: string, workspaceRoot: string, multiWor
   return path.basename(repoRoot);
 }
 
+function isNestedInsideDir(parentNorm: string, candidateNorm: string): boolean {
+  const rel = path.relative(parentNorm, candidateNorm);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 /**
  * Scans each workspace folder up to `maxDepth` directory levels to discover Git repositories
  * and their initialized submodules without spawning child `git` processes per folder.
@@ -131,11 +136,40 @@ export function scanWorkspaceGitRepositories(
   workspaceRoots: readonly string[],
   maxDepth = 2,
   extraRepoRoots: readonly string[] = [],
+  recursiveSubmodules = false,
 ): RepoInfo[] {
   const clampedDepth = Math.max(0, Math.min(6, Math.floor(maxDepth)));
   const seen = new Set<string>();
   const repos: RepoInfo[] = [];
   const multiWorkspace = workspaceRoots.length > 1;
+
+  const collectSubmodules = (parentDir: string, parentDisplayName: string, parentNorm: string) => {
+    for (const subRelPath of parseGitmodulesPaths(parentDir)) {
+      const subFull = path.resolve(parentDir, subRelPath);
+      if (!resolveGitDirSync(subFull)) {
+        continue;
+      }
+      const subNorm = normalizeRepoPath(subFull);
+      if (!subNorm || seen.has(subNorm)) {
+        continue;
+      }
+      seen.add(subNorm);
+      const subHead = readFastHeadSummary(subFull);
+      const subDisplayName = `${parentDisplayName} / ${subRelPath.replace(/\\/g, '/')}`;
+      repos.push({
+        path: subNorm,
+        name: subDisplayName,
+        isSubmodule: true,
+        parentPath: parentNorm,
+        currentBranch: subHead.currentBranch,
+        headSha: subHead.headSha,
+      });
+
+      if (recursiveSubmodules) {
+        collectSubmodules(subFull, subDisplayName, subNorm);
+      }
+    }
+  };
 
   const addDiscoveredRepo = (dirPath: string, wsRoot: string) => {
     const norm = normalizeRepoPath(dirPath);
@@ -155,27 +189,8 @@ export function scanWorkspaceGitRepositories(
       headSha: head.headSha,
     });
 
-    // Also include initialized submodules under this repository
-    for (const subRelPath of parseGitmodulesPaths(dirPath)) {
-      const subFull = path.resolve(dirPath, subRelPath);
-      if (!resolveGitDirSync(subFull)) {
-        continue;
-      }
-      const subNorm = normalizeRepoPath(subFull);
-      if (!subNorm || seen.has(subNorm)) {
-        continue;
-      }
-      seen.add(subNorm);
-      const subHead = readFastHeadSummary(subFull);
-      repos.push({
-        path: subNorm,
-        name: `${displayName} / ${subRelPath.replace(/\\/g, '/')}`,
-        isSubmodule: true,
-        parentPath: norm,
-        currentBranch: subHead.currentBranch,
-        headSha: subHead.headSha,
-      });
-    }
+    // Include initialized submodules directly under this repository (and deeper only if recursiveSubmodules)
+    collectSubmodules(dirPath, displayName, norm);
   };
 
   const walk = (currentDir: string, wsRoot: string, depth: number) => {
@@ -213,16 +228,28 @@ export function scanWorkspaceGitRepositories(
     walk(wsRoot, wsRoot, 0);
   }
 
-  // Include any additional repositories reported by vscode.git if inside or alongside workspace
-  for (const extra of extraRepoRoots) {
-    if (resolveGitDirSync(extra)) {
-      const matchingWs =
-        workspaceRoots.find((ws) => {
-          const rel = path.relative(ws, extra);
-          return !rel.startsWith('..') && !path.isAbsolute(rel);
-        }) ?? extra;
-      addDiscoveredRepo(extra, matchingWs);
+  // Include any additional repositories reported by vscode.git (shallowest first)
+  const sortedExtras = [...extraRepoRoots].sort(
+    (a, b) => normalizeRepoPath(a).length - normalizeRepoPath(b).length,
+  );
+  for (const extra of sortedExtras) {
+    if (!resolveGitDirSync(extra)) {
+      continue;
     }
+    const extraNorm = normalizeRepoPath(extra);
+    if (!extraNorm || seen.has(extraNorm)) {
+      continue;
+    }
+    // When recursiveSubmodules is false, ignore nested submodules (2nd level+) reported by vscode.git
+    if (!recursiveSubmodules && repos.some((r) => isNestedInsideDir(r.path, extraNorm))) {
+      continue;
+    }
+    const matchingWs =
+      workspaceRoots.find((ws) => {
+        const rel = path.relative(ws, extra);
+        return !rel.startsWith('..') && !path.isAbsolute(rel);
+      }) ?? extra;
+    addDiscoveredRepo(extra, matchingWs);
   }
 
   return repos;

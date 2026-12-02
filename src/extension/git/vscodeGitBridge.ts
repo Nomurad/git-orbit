@@ -79,9 +79,9 @@ export function createVsCodeGitExecutor(outputChannel: vscode.OutputChannel): Gi
 export async function discoverWorkspaceRepos(_executor: GitExecutor): Promise<RepoInfo[]> {
   const folders = vscode.workspace.workspaceFolders ?? [];
   const workspaceRoots = folders.map((f) => f.uri.fsPath);
-  const scanDepth = vscode.workspace
-    .getConfiguration('gitOrbit')
-    .get<number>('repositoryScanDepth', 2);
+  const cfg = vscode.workspace.getConfiguration('gitOrbit');
+  const scanDepth = cfg.get<number>('repositoryScanDepth', 2);
+  const recursiveSubmodules = cfg.get<boolean>('submodule.recursive', false);
 
   const extraRepos: string[] = [];
   try {
@@ -97,7 +97,12 @@ export async function discoverWorkspaceRepos(_executor: GitExecutor): Promise<Re
 
   // If workspace folder itself is inside a parent Git repo (e.g. opened a subfolder of a repo), check git rev-parse
   if (workspaceRoots.length > 0) {
-    const firstScanned = scanWorkspaceGitRepositories(workspaceRoots, scanDepth, extraRepos);
+    const firstScanned = scanWorkspaceGitRepositories(
+      workspaceRoots,
+      scanDepth,
+      extraRepos,
+      recursiveSubmodules,
+    );
     if (firstScanned.length > 0) {
       return firstScanned;
     }
@@ -111,7 +116,7 @@ export async function discoverWorkspaceRepos(_executor: GitExecutor): Promise<Re
         extraRepos.push(topRes.stdout.trim());
       }
     }
-    return scanWorkspaceGitRepositories([], scanDepth, extraRepos);
+    return scanWorkspaceGitRepositories([], scanDepth, extraRepos, recursiveSubmodules);
   }
 
   return [];

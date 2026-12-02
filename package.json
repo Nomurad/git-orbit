@@ -134,6 +134,11 @@
           "maximum": 6,
           "description": "%config.repositoryScanDepth%"
         },
+        "gitOrbit.submodule.recursive": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.submodule.recursive%"
+        },
         "gitOrbit.log.pageSize": {
           "type": "number",
           "default": 150,
