@@ -21,7 +21,8 @@
     "Visualization"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:gitOrbit.editorPanel"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -49,6 +50,12 @@
         "command": "gitOrbit.focus",
         "title": "%cmd.focus%",
         "category": "Git Orbit"
+      },
+      {
+        "command": "gitOrbit.openInEditor",
+        "title": "%cmd.openInEditor%",
+        "category": "Git Orbit",
+        "icon": "$(open-preview)"
       },
       {
         "command": "gitOrbit.refresh",
@@ -83,15 +90,25 @@
           "group": "navigation@1"
         },
         {
-          "command": "gitOrbit.openOutput",
+          "command": "gitOrbit.openInEditor",
           "when": "view == gitOrbit.panelView",
           "group": "navigation@2"
+        },
+        {
+          "command": "gitOrbit.openOutput",
+          "when": "view == gitOrbit.panelView",
+          "group": "navigation@3"
         }
       ],
       "editor/title": [
         {
           "command": "gitOrbit.openFile",
           "when": "resourceScheme == git-orbit",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gitOrbit.openInEditor",
+          "when": "activeWebviewPanelId == gitOrbit.editorPanel",
           "group": "navigation@1"
         }
       ]

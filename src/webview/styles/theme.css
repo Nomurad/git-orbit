@@ -1,6 +1,12 @@
 :root {
   --orbit-font-family: var(--vscode-font-family, system-ui, -apple-system, sans-serif);
   --orbit-font-size: var(--vscode-font-size, 13px);
+  --orbit-bg: var(--vscode-panel-background, var(--vscode-editor-background));
+}
+
+:root[data-orbit-host='editor'],
+:root[data-orbit-host='interactive-rebase'] {
+  --orbit-bg: var(--vscode-editor-background);
 }
 
 *,
@@ -20,7 +26,7 @@ body,
   font-family: var(--orbit-font-family);
   font-size: var(--orbit-font-size);
   color: var(--vscode-foreground);
-  background: var(--vscode-panel-background, var(--vscode-editor-background));
+  background: var(--orbit-bg);
 }
 
 button,

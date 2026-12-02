@@ -2,6 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { resolveLocale, t } from '../../shared/i18n';
+import {
+  formatEditorTabTitle,
+  parsePersistedOrbitState,
+  sanitizeLogFilter,
+  type OrbitPersistedState,
+} from '../../shared/orbitSessionState';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../shared/protocol';
 import {
   WORKING_TREE_SHA,
@@ -60,26 +66,57 @@ import { buildWebviewHtml, readFontSettings } from './webviewHtml';
 
 const MAX_DETAILS_CACHE = 100;
 
-export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+interface OrbitSession {
+  kind: 'panel' | 'editor';
+  webview?: vscode.Webview;
+  panel?: vscode.WebviewPanel;
+  webviewReady: boolean;
+  activeRepoPath?: string;
+  filter: LogFilter;
+  loadedCommits: GitCommit[];
+  hasMoreCommits: boolean;
+  selectedSha?: string;
+  refreshGeneration: number;
+  disposed: boolean;
+}
+
+function createEmptySession(
+  kind: 'panel' | 'editor',
+  initialState?: OrbitPersistedState,
+): OrbitSession {
+  return {
+    kind,
+    webviewReady: false,
+    activeRepoPath: initialState?.activeRepoPath,
+    filter: sanitizeLogFilter(initialState?.filter),
+    loadedCommits: [],
+    hasMoreCommits: false,
+    selectedSha: initialState?.selectedSha,
+    refreshGeneration: 0,
+    disposed: false,
+  };
+}
+
+export class OrbitViewProvider
+  implements vscode.WebviewViewProvider, vscode.WebviewPanelSerializer, vscode.Disposable
+{
   public static readonly viewType = 'gitOrbit.panelView';
+  public static readonly editorViewType = 'gitOrbit.editorPanel';
 
-  private view?: vscode.WebviewView;
-  private webviewReady = false;
+  private readonly panelSession: OrbitSession = createEmptySession('panel');
+  private readonly editorSessions = new Set<OrbitSession>();
+  private lastFocusedSession?: OrbitSession;
+
   private repos: RepoInfo[] = [];
-  private activeRepoPath?: string;
-  private filter: LogFilter = {};
-  private loadedCommits: GitCommit[] = [];
-  private hasMoreCommits = false;
-  private selectedSha?: string;
-  private isMutating = false;
-
-  private refreshGeneration = 0;
+  private repoDiscoveryPromise?: Promise<RepoInfo[]>;
   private prewarmPromise?: Promise<void>;
   private lastPrewarmCompletedAt = 0;
+
   private readonly repoStateCache = new Map<string, RepositoryState>();
   private readonly detailsCache = new Map<string, CommitDetails>();
+  private readonly watchers = new Map<string, RepoWatcher>();
+  private readonly mutatingRepoCounts = new Map<string, number>();
 
-  private readonly watcher: RepoWatcher;
   private readonly rebasePanelManager: RebasePanelManager;
   private readonly lastRepoStore: LastRepoStore;
 
@@ -90,14 +127,111 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     workspaceState?: MementoLike,
   ) {
     this.lastRepoStore = new LastRepoStore(workspaceState);
-    this.watcher = new RepoWatcher(this.executor, () => {
-      if (!this.isMutating) {
-        void this.refreshState();
+    this.rebasePanelManager = new RebasePanelManager(
+      this.extensionUri,
+      this.executor,
+      async (repoPath) => {
+        await this.refreshSessionsForRepo(repoPath);
+      },
+    );
+  }
+
+  private getSessionIconPath(): { light: vscode.Uri; dark: vscode.Uri } {
+    return {
+      light: vscode.Uri.joinPath(this.extensionUri, 'resources', 'orbit-icon-light.svg'),
+      dark: vscode.Uri.joinPath(this.extensionUri, 'resources', 'orbit-icon-dark.svg'),
+    };
+  }
+
+  private getAllLiveSessions(): OrbitSession[] {
+    const sessions: OrbitSession[] = [];
+    if (!this.panelSession.disposed) {
+      sessions.push(this.panelSession);
+    }
+    for (const session of this.editorSessions) {
+      if (!session.disposed) {
+        sessions.push(session);
       }
-    });
-    this.rebasePanelManager = new RebasePanelManager(this.extensionUri, this.executor, async () => {
-      await this.refreshState();
-    });
+    }
+    return sessions;
+  }
+
+  private getActiveSessionsForRepo(repoPath: string): OrbitSession[] {
+    return this.getAllLiveSessions().filter((s) => s.activeRepoPath === repoPath);
+  }
+
+  private getTargetSession(): OrbitSession {
+    for (const session of this.editorSessions) {
+      if (!session.disposed && session.panel?.active) {
+        return session;
+      }
+    }
+    if (this.lastFocusedSession && !this.lastFocusedSession.disposed) {
+      return this.lastFocusedSession;
+    }
+    return this.panelSession;
+  }
+
+  private updateEditorPanelTitle(session: OrbitSession): void {
+    if (session.kind !== 'editor' || !session.panel || session.disposed) {
+      return;
+    }
+    const repo = this.repos.find((r) => r.path === session.activeRepoPath);
+    session.panel.title = formatEditorTabTitle(repo?.name);
+  }
+
+  private isRepoMutating(repoPath: string): boolean {
+    return (this.mutatingRepoCounts.get(repoPath) ?? 0) > 0;
+  }
+
+  private syncRepoWatchers(): void {
+    const neededRepos = new Set<string>();
+    for (const session of this.getAllLiveSessions()) {
+      if (session.activeRepoPath) {
+        neededRepos.add(session.activeRepoPath);
+      }
+    }
+
+    for (const [watchedPath, watcher] of this.watchers) {
+      if (!neededRepos.has(watchedPath)) {
+        watcher.dispose();
+        this.watchers.delete(watchedPath);
+      }
+    }
+
+    for (const repoPath of neededRepos) {
+      if (!this.watchers.has(repoPath)) {
+        const watcher = new RepoWatcher(this.executor, () => {
+          if (!this.isRepoMutating(repoPath)) {
+            void this.refreshSessionsForRepo(repoPath);
+          }
+        });
+        this.watchers.set(repoPath, watcher);
+        void watcher.watchRepository(repoPath);
+      }
+    }
+  }
+
+  private async discoverRepos(force = false): Promise<RepoInfo[]> {
+    if (!force && this.repos.length > 0) {
+      return this.repos;
+    }
+    if (this.repoDiscoveryPromise) {
+      return this.repoDiscoveryPromise;
+    }
+
+    const task = (async () => {
+      try {
+        const discovered = await discoverWorkspaceRepos(this.executor);
+        this.repos = discovered;
+        return discovered;
+      } finally {
+        this.repoDiscoveryPromise = undefined;
+      }
+    })();
+
+    this.repoDiscoveryPromise = task;
+    return task;
   }
 
   resolveWebviewView(
@@ -105,8 +239,9 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     _context: vscode.WebviewViewResolveContext,
     _token: vscode.CancellationToken,
   ): void {
-    this.view = webviewView;
-    this.webviewReady = false;
+    this.panelSession.webview = webviewView.webview;
+    this.panelSession.webviewReady = false;
+    this.lastFocusedSession = this.panelSession;
     const locale = resolveLocale(vscode.env.language);
 
     webviewView.webview.options = {
@@ -122,19 +257,119 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     );
 
     webviewView.webview.onDidReceiveMessage((msg: WebviewToExtensionMessage) => {
-      void this.handleMessage(msg);
+      this.lastFocusedSession = this.panelSession;
+      void this.handleMessage(this.panelSession, msg);
+    });
+
+    webviewView.onDidChangeVisibility(() => {
+      if (webviewView.visible) {
+        this.lastFocusedSession = this.panelSession;
+      }
     });
 
     webviewView.onDidDispose(() => {
-      if (this.view === webviewView) {
-        this.view = undefined;
-        this.webviewReady = false;
+      if (this.panelSession.webview === webviewView.webview) {
+        this.panelSession.webview = undefined;
+        this.panelSession.webviewReady = false;
+      }
+      if (this.lastFocusedSession === this.panelSession) {
+        this.lastFocusedSession = undefined;
       }
     });
 
     // Warm state immediately in parallel while Webview JS boots
     if (!this.prewarmPromise && Date.now() - this.lastPrewarmCompletedAt > 1500) {
       void this.prewarm();
+    }
+  }
+
+  /**
+   * Opens a new independent Git Orbit WebviewPanel in the editor area.
+   */
+  openInEditor(initialState?: OrbitPersistedState): void {
+    const preferred = this.getTargetSession();
+    const activeRepoPath =
+      initialState?.activeRepoPath ?? preferred.activeRepoPath ?? this.panelSession.activeRepoPath;
+    const initialRepo = this.repos.find((r) => r.path === activeRepoPath);
+
+    const panel = vscode.window.createWebviewPanel(
+      OrbitViewProvider.editorViewType,
+      formatEditorTabTitle(initialRepo?.name),
+      vscode.ViewColumn.Active,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
+      },
+    );
+
+    this.attachEditorPanel(panel, {
+      activeRepoPath,
+      filter: sanitizeLogFilter(initialState?.filter),
+      selectedSha: initialState?.selectedSha,
+    });
+  }
+
+  /**
+   * Restores a Git Orbit editor tab across VS Code restarts.
+   */
+  async deserializeWebviewPanel(webviewPanel: vscode.WebviewPanel, state: unknown): Promise<void> {
+    const parsed = parsePersistedOrbitState(state);
+    this.attachEditorPanel(webviewPanel, parsed);
+  }
+
+  private attachEditorPanel(panel: vscode.WebviewPanel, initialState: OrbitPersistedState): void {
+    const locale = resolveLocale(vscode.env.language);
+    panel.iconPath = this.getSessionIconPath();
+    panel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
+    };
+
+    const session = createEmptySession('editor', initialState);
+    session.panel = panel;
+    session.webview = panel.webview;
+
+    this.editorSessions.add(session);
+    this.lastFocusedSession = session;
+    this.updateEditorPanelTitle(session);
+
+    panel.webview.html = buildWebviewHtml(
+      panel.webview,
+      this.extensionUri,
+      'editor',
+      locale,
+      readFontSettings(),
+    );
+
+    panel.webview.onDidReceiveMessage((msg: WebviewToExtensionMessage) => {
+      this.lastFocusedSession = session;
+      void this.handleMessage(session, msg);
+    });
+
+    panel.onDidChangeViewState((e) => {
+      if (e.webviewPanel.active) {
+        this.lastFocusedSession = session;
+      }
+    });
+
+    panel.onDidDispose(() => {
+      session.disposed = true;
+      session.webviewReady = false;
+      session.webview = undefined;
+      session.panel = undefined;
+      this.editorSessions.delete(session);
+      if (this.lastFocusedSession === session) {
+        this.lastFocusedSession = undefined;
+      }
+      this.syncRepoWatchers();
+    });
+
+    if (this.repos.length === 0) {
+      void this.discoverRepos().catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.outputChannel.appendLine(`[editor repo discovery error] ${message}`);
+      });
     }
   }
 
@@ -145,13 +380,13 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
     const task = (async () => {
       try {
-        this.repos = await discoverWorkspaceRepos(this.executor);
-        const activeRepo = await this.ensureActiveRepo();
+        await this.discoverRepos(true);
+        const activeRepo = await this.ensureSessionActiveRepo(this.panelSession);
         if (!activeRepo) {
-          this.postIfReady({ type: 'noRepo' });
+          this.postToSessionIfReady(this.panelSession, { type: 'noRepo' });
           return;
         }
-        await this.refreshState();
+        await this.refreshSessionState(this.panelSession);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         this.outputChannel.appendLine(`[prewarm error] ${message}`);
@@ -165,68 +400,92 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     return task;
   }
 
-  private async ensureActiveRepo(): Promise<string | undefined> {
+  private async ensureSessionActiveRepo(session: OrbitSession): Promise<string | undefined> {
     if (this.repos.length === 0) {
-      this.activeRepoPath = undefined;
+      session.activeRepoPath = undefined;
+      this.updateEditorPanelTitle(session);
+      this.syncRepoWatchers();
       return undefined;
     }
 
-    const existingMatch = findMatchingRepo(this.repos, this.activeRepoPath);
+    const existingMatch = findMatchingRepo(this.repos, session.activeRepoPath);
     if (existingMatch) {
-      this.activeRepoPath = existingMatch;
+      session.activeRepoPath = existingMatch;
+      this.updateEditorPanelTitle(session);
+      this.syncRepoWatchers();
       return existingMatch;
     }
 
     const resolved = this.lastRepoStore.resolveInitialRepo(this.repos);
     if (!resolved) {
-      this.activeRepoPath = undefined;
+      session.activeRepoPath = undefined;
+      this.updateEditorPanelTitle(session);
+      this.syncRepoWatchers();
       return undefined;
     }
 
-    const previousRepo = this.activeRepoPath;
-    this.activeRepoPath = resolved;
-    if (previousRepo && previousRepo !== resolved) {
-      this.loadedCommits = [];
-      this.selectedSha = undefined;
-      this.filter = {};
+    const previousRepo = session.activeRepoPath;
+    session.activeRepoPath = resolved;
+    if (previousRepo !== resolved) {
+      session.loadedCommits = [];
+      session.selectedSha = undefined;
+      session.filter = {};
     }
     void this.lastRepoStore.saveLastRepo(resolved);
-    void this.watcher.watchRepository(resolved);
+    this.updateEditorPanelTitle(session);
+    this.syncRepoWatchers();
     return resolved;
   }
 
   async refreshReposAndState(): Promise<void> {
-    this.repos = await discoverWorkspaceRepos(this.executor);
-    const activeRepo = await this.ensureActiveRepo();
-    if (!activeRepo) {
-      this.postIfReady({ type: 'noRepo' });
-      return;
-    }
+    await this.discoverRepos(true);
 
-    await this.refreshState();
+    const targets = this.getAllLiveSessions().filter(
+      (s) => s.kind === 'editor' || s.webview !== undefined || this.editorSessions.size === 0,
+    );
+
+    await Promise.all(
+      targets.map(async (session) => {
+        const activeRepo = await this.ensureSessionActiveRepo(session);
+        if (!activeRepo) {
+          this.postToSessionIfReady(session, { type: 'noRepo' });
+          return;
+        }
+        await this.refreshSessionState(session);
+      }),
+    );
+  }
+
+  private async refreshSessionsForRepo(repoPath: string): Promise<void> {
+    const targets = this.getActiveSessionsForRepo(repoPath).filter(
+      (s) => s.kind === 'editor' || s.webview !== undefined || this.repoStateCache.has(repoPath),
+    );
+    await Promise.all(targets.map((session) => this.refreshSessionState(session)));
   }
 
   async triggerFetchCommand(): Promise<void> {
-    if (!this.activeRepoPath) {
-      await this.refreshReposAndState();
+    const target = this.getTargetSession();
+    if (!target.activeRepoPath) {
+      await this.discoverRepos();
+      await this.ensureSessionActiveRepo(target);
     }
-    if (!this.activeRepoPath) {
+    if (!target.activeRepoPath) {
       return;
     }
-    await this.runGitOperation('Fetch', async (repo) => {
+    await this.runGitOperation(target, 'Fetch', async (repo) => {
       await gitFetch(this.executor, repo, { prune: false });
     });
   }
 
-  private post(msg: ExtensionToWebviewMessage): void {
-    if (this.view) {
-      void this.view.webview.postMessage(msg);
+  private postToSession(session: OrbitSession, msg: ExtensionToWebviewMessage): void {
+    if (!session.disposed && session.webview) {
+      void session.webview.postMessage(msg);
     }
   }
 
-  private postIfReady(msg: ExtensionToWebviewMessage): void {
-    if (this.view && this.webviewReady) {
-      void this.view.webview.postMessage(msg);
+  private postToSessionIfReady(session: OrbitSession, msg: ExtensionToWebviewMessage): void {
+    if (!session.disposed && session.webview && session.webviewReady) {
+      void session.webview.postMessage(msg);
     }
   }
 
@@ -235,7 +494,9 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
    */
   syncFontSettings(): void {
     const settings = readFontSettings();
-    this.postIfReady({ type: 'fontSettings', settings });
+    for (const session of this.getAllLiveSessions()) {
+      this.postToSessionIfReady(session, { type: 'fontSettings', settings });
+    }
     this.rebasePanelManager.syncFontSettings(settings);
   }
 
@@ -261,43 +522,78 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     this.detailsCache.set(key, details);
   }
 
-  private hasTextFilter(): boolean {
+  private hasSessionTextFilter(session: OrbitSession): boolean {
     return Boolean(
-      this.filter.search?.trim() || this.filter.author?.trim() || this.filter.filePath?.trim(),
+      session.filter.search?.trim() ||
+        session.filter.author?.trim() ||
+        session.filter.filePath?.trim(),
     );
   }
 
-  private isUnfiltered(): boolean {
+  private isSessionUnfiltered(session: OrbitSession): boolean {
     return Boolean(
-      !this.hasTextFilter() &&
-        !this.filter.hideRemotes &&
-        (!this.filter.branches || this.filter.branches.length === 0),
+      !this.hasSessionTextFilter(session) &&
+        !session.filter.hideRemotes &&
+        (!session.filter.branches || session.filter.branches.length === 0),
     );
   }
 
-  async refreshState(loadMore = false): Promise<void> {
-    if (this.repos.length === 0) {
-      this.repos = await discoverWorkspaceRepos(this.executor);
+  private pushCachedSessionState(session: OrbitSession, repoPath: string): boolean {
+    if (!this.isSessionUnfiltered(session)) {
+      return false;
     }
-    const repoPath = await this.ensureActiveRepo();
+    const cached = this.repoStateCache.get(repoPath);
+    if (!cached) {
+      return false;
+    }
+
+    session.loadedCommits = cached.commits;
+    session.hasMoreCommits = cached.hasMoreCommits;
+    this.postToSession(session, {
+      type: 'stateUpdate',
+      state: { ...cached, repos: this.repos },
+    });
+
+    const targetSha =
+      (session.selectedSha && cached.commits.some((c) => c.sha === session.selectedSha)
+        ? session.selectedSha
+        : cached.commits[0]?.sha) ?? undefined;
+
+    if (targetSha && targetSha !== WORKING_TREE_SHA) {
+      const cachedDetails = this.detailsCache.get(this.getDetailsCacheKey(repoPath, targetSha));
+      if (cachedDetails) {
+        this.postToSession(session, { type: 'commitDetails', details: cachedDetails });
+      }
+    }
+    return true;
+  }
+
+  private async refreshSessionState(session: OrbitSession, loadMore = false): Promise<void> {
+    if (session.disposed) {
+      return;
+    }
+    if (this.repos.length === 0) {
+      await this.discoverRepos();
+    }
+    const repoPath = await this.ensureSessionActiveRepo(session);
     if (!repoPath) {
-      this.postIfReady({ type: 'noRepo' });
+      this.postToSessionIfReady(session, { type: 'noRepo' });
       return;
     }
 
-    const gen = ++this.refreshGeneration;
+    const gen = ++session.refreshGeneration;
 
     try {
       const pageSize = this.getPageSize();
-      const nonWorkingLoadedCount = this.loadedCommits.filter((c) => !c.isWorkingTree).length;
+      const nonWorkingLoadedCount = session.loadedCommits.filter((c) => !c.isWorkingTree).length;
       const effectiveFilter: LogFilter = {
-        ...this.filter,
+        ...session.filter,
         maxCount: loadMore ? pageSize : Math.max(pageSize, nonWorkingLoadedCount || pageSize),
         skip: loadMore ? nonWorkingLoadedCount : 0,
       };
 
       const stashShasSync =
-        !this.filter.branches || this.filter.branches.length === 0
+        !session.filter.branches || session.filter.branches.length === 0
           ? readStashShasSync(repoPath)
           : [];
 
@@ -316,7 +612,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
           getRefs(this.executor, repoPath),
           getStashes(this.executor, repoPath),
         ]);
-        if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+        if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
           return;
         }
         rawLog = await getCommitLogRaw(
@@ -335,7 +631,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         ]);
       }
 
-      if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+      if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
         return;
       }
 
@@ -344,8 +640,8 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       const parsed = rawLog.rawStdout
         ? parseGitLogOutput(rawLog.rawStdout, branches, stashShaSet)
         : [];
-      this.hasMoreCommits = parsed.length > rawLog.pageSize;
-      const pageCommits = this.hasMoreCommits ? parsed.slice(0, rawLog.pageSize) : parsed;
+      session.hasMoreCommits = parsed.length > rawLog.pageSize;
+      const pageCommits = session.hasMoreCommits ? parsed.slice(0, rawLog.pageSize) : parsed;
 
       const currentBranchObj = branches.find((b) => b.current && !b.isRemote);
       let headSha = currentBranchObj?.sha ?? null;
@@ -358,20 +654,21 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
           allowNonZeroExit: true,
           noOptionalLocks: true,
         });
-        if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+        if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
           return;
         }
         headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : null;
       }
 
       const cached = this.repoStateCache.get(repoPath);
-      const isTextFiltered = this.hasTextFilter();
-      const cachedWtRow = !loadMore && !isTextFiltered ? cached?.commits.find((c) => c.isWorkingTree) : undefined;
+      const isTextFiltered = this.hasSessionTextFilter(session);
+      const cachedWtRow =
+        !loadMore && !isTextFiltered ? cached?.commits.find((c) => c.isWorkingTree) : undefined;
 
       if (loadMore) {
-        this.loadedCommits = [...this.loadedCommits, ...pageCommits];
+        session.loadedCommits = [...session.loadedCommits, ...pageCommits];
       } else {
-        this.loadedCommits = cachedWtRow ? [cachedWtRow, ...pageCommits] : [...pageCommits];
+        session.loadedCommits = cachedWtRow ? [cachedWtRow, ...pageCommits] : [...pageCommits];
       }
 
       this.repos = this.repos.map((r) =>
@@ -379,6 +676,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
           ? { ...r, currentBranch: currentBranchObj?.shortName ?? null, headSha }
           : r,
       );
+      this.updateEditorPanelTitle(session);
 
       let workingTree = cached?.workingTree ?? { staged: 0, unstaged: 0, untracked: 0 };
       let submodules: SubmoduleInfo[] = cached?.submodules ?? [];
@@ -398,36 +696,40 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         submodules,
         workingTree,
         inProgress,
-        commits: this.loadedCommits,
-        hasMoreCommits: this.hasMoreCommits,
-        filter: this.filter,
+        commits: session.loadedCommits,
+        hasMoreCommits: session.hasMoreCommits,
+        filter: session.filter,
       });
 
       const phase1State = buildState();
-      if (!loadMore && this.isUnfiltered()) {
+      if (!loadMore && this.isSessionUnfiltered(session)) {
         this.repoStateCache.set(repoPath, phase1State);
       }
 
-      this.postIfReady({ type: 'stateUpdate', state: phase1State });
+      this.postToSessionIfReady(session, { type: 'stateUpdate', state: phase1State });
 
       // Eagerly fetch CommitDetails in parallel with Phase 2 so Right Pane loads without round-trip delay
       const detailTargetSha =
-        this.selectedSha && this.loadedCommits.some((c) => c.sha === this.selectedSha)
-          ? this.selectedSha
-          : this.loadedCommits[0]?.sha;
+        session.selectedSha && session.loadedCommits.some((c) => c.sha === session.selectedSha)
+          ? session.selectedSha
+          : session.loadedCommits[0]?.sha;
 
       if (detailTargetSha && detailTargetSha !== WORKING_TREE_SHA) {
         const cacheKey = this.getDetailsCacheKey(repoPath, detailTargetSha);
         const cachedDetails = this.detailsCache.get(cacheKey);
         if (cachedDetails) {
-          this.postIfReady({ type: 'commitDetails', details: cachedDetails });
+          this.postToSessionIfReady(session, { type: 'commitDetails', details: cachedDetails });
         } else {
-          const preloaded = this.loadedCommits.find((c) => c.sha === detailTargetSha);
+          const preloaded = session.loadedCommits.find((c) => c.sha === detailTargetSha);
           void getCommitDetails(this.executor, repoPath, detailTargetSha, preloaded)
             .then((details) => {
               this.cacheDetails(repoPath, details);
-              if (gen === this.refreshGeneration && this.activeRepoPath === repoPath) {
-                this.postIfReady({ type: 'commitDetails', details });
+              if (
+                !session.disposed &&
+                gen === session.refreshGeneration &&
+                session.activeRepoPath === repoPath
+              ) {
+                this.postToSessionIfReady(session, { type: 'commitDetails', details });
               }
             })
             .catch(() => {
@@ -448,7 +750,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         : Promise.resolve<SubmoduleInfo[]>([]);
 
       const wtTask = wtPromise.then((wtStatus) => {
-        if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+        if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
           return;
         }
         workingTree = wtStatus.summary;
@@ -457,7 +759,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         const hasUncommitted =
           wtStatus.summary.staged + wtStatus.summary.unstaged + wtStatus.summary.untracked > 0;
 
-        const baseCommits = this.loadedCommits.filter((c) => !c.isWorkingTree);
+        const baseCommits = session.loadedCommits.filter((c) => !c.isWorkingTree);
         if (hasUncommitted && !isTextFiltered) {
           const locale = resolveLocale(vscode.env.language);
           const msg = t(locale);
@@ -478,19 +780,19 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
             refs: [],
             isWorkingTree: true,
           };
-          this.loadedCommits = [wtCommit, ...baseCommits];
+          session.loadedCommits = [wtCommit, ...baseCommits];
         } else {
-          this.loadedCommits = baseCommits;
+          session.loadedCommits = baseCommits;
         }
 
         const updatedState = buildState();
-        if (this.isUnfiltered()) {
+        if (this.isSessionUnfiltered(session)) {
           this.repoStateCache.set(repoPath, updatedState);
         }
-        this.postIfReady({ type: 'stateUpdate', state: updatedState });
+        this.postToSessionIfReady(session, { type: 'stateUpdate', state: updatedState });
 
-        if (this.selectedSha === WORKING_TREE_SHA && hasUncommitted) {
-          this.postIfReady({
+        if (session.selectedSha === WORKING_TREE_SHA && hasUncommitted) {
+          this.postToSessionIfReady(session, {
             type: 'commitDetails',
             details: {
               sha: WORKING_TREE_SHA,
@@ -511,15 +813,19 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       const subTask = hasGitmodules
         ? subPromise.then(async (nextSubmodules) => {
             await wtTask.catch(() => {});
-            if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+            if (
+              session.disposed ||
+              gen !== session.refreshGeneration ||
+              session.activeRepoPath !== repoPath
+            ) {
               return;
             }
             submodules = nextSubmodules;
             const updatedState = buildState();
-            if (this.isUnfiltered()) {
+            if (this.isSessionUnfiltered(session)) {
               this.repoStateCache.set(repoPath, updatedState);
             }
-            this.postIfReady({ type: 'stateUpdate', state: updatedState });
+            this.postToSessionIfReady(session, { type: 'stateUpdate', state: updatedState });
           })
         : Promise.resolve();
 
@@ -527,17 +833,40 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.outputChannel.appendLine(`[refresh error] ${message}`);
-      this.postIfReady({ type: 'toast', level: 'error', message });
+      this.postToSessionIfReady(session, { type: 'toast', level: 'error', message });
     }
   }
 
-  private async runGitOperation(label: string, fn: (repoPath: string) => Promise<void>): Promise<void> {
-    if (!this.activeRepoPath) {
+  private beginRepoMutation(repoPath: string, label: string): void {
+    const current = this.mutatingRepoCounts.get(repoPath) ?? 0;
+    this.mutatingRepoCounts.set(repoPath, current + 1);
+    for (const target of this.getActiveSessionsForRepo(repoPath)) {
+      this.postToSession(target, { type: 'loading', busy: true, label });
+    }
+  }
+
+  private endRepoMutation(repoPath: string): void {
+    const next = (this.mutatingRepoCounts.get(repoPath) ?? 1) - 1;
+    if (next <= 0) {
+      this.mutatingRepoCounts.delete(repoPath);
+    } else {
+      this.mutatingRepoCounts.set(repoPath, next);
+    }
+    for (const target of this.getActiveSessionsForRepo(repoPath)) {
+      this.postToSession(target, { type: 'loading', busy: false });
+    }
+  }
+
+  private async runGitOperation(
+    session: OrbitSession,
+    label: string,
+    fn: (repoPath: string) => Promise<void>,
+  ): Promise<void> {
+    if (!session.activeRepoPath) {
       return;
     }
-    const repoPath = this.activeRepoPath;
-    this.isMutating = true;
-    this.post({ type: 'loading', busy: true, label });
+    const repoPath = session.activeRepoPath;
+    this.beginRepoMutation(repoPath, label);
     try {
       await fn(repoPath);
     } catch (err) {
@@ -545,45 +874,48 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       this.outputChannel.appendLine(`[${label} failed] ${message}`);
       void vscode.window.showErrorMessage(`Git Orbit (${label}): ${message}`);
     } finally {
-      this.isMutating = false;
-      this.post({ type: 'loading', busy: false });
-      await this.refreshState();
+      this.endRepoMutation(repoPath);
+      await this.refreshSessionsForRepo(repoPath);
     }
   }
 
-  private async handleMessage(msg: WebviewToExtensionMessage): Promise<void> {
+  private async handleMessage(session: OrbitSession, msg: WebviewToExtensionMessage): Promise<void> {
+    if (session.disposed) {
+      return;
+    }
     const locale = resolveLocale(vscode.env.language);
     const dict = t(locale);
 
     switch (msg.type) {
       case 'ready': {
-        this.webviewReady = true;
-        this.post({ type: 'fontSettings', settings: readFontSettings() });
-        if (this.activeRepoPath) {
-          const cached = this.repoStateCache.get(this.activeRepoPath);
-          if (cached) {
-            this.post({ type: 'stateUpdate', state: cached });
-            const firstSha =
-              (this.selectedSha && cached.commits.some((c) => c.sha === this.selectedSha)
-                ? this.selectedSha
-                : cached.commits[0]?.sha) ?? undefined;
-            if (firstSha && firstSha !== WORKING_TREE_SHA) {
-              const cachedDetails = this.detailsCache.get(
-                this.getDetailsCacheKey(this.activeRepoPath, firstSha),
-              );
-              if (cachedDetails) {
-                this.post({ type: 'commitDetails', details: cachedDetails });
-              }
-            }
-          }
-        }
-        if (this.prewarmPromise) {
+        session.webviewReady = true;
+        this.postToSession(session, { type: 'fontSettings', settings: readFontSettings() });
+
+        if (session === this.panelSession && this.prewarmPromise) {
           await this.prewarmPromise;
+          if (!session.disposed && session.activeRepoPath) {
+            this.pushCachedSessionState(session, session.activeRepoPath);
+          }
           return;
         }
-        if (Date.now() - this.lastPrewarmCompletedAt > 1500) {
-          await this.refreshReposAndState();
+
+        await this.discoverRepos();
+        const activeRepo = await this.ensureSessionActiveRepo(session);
+        if (!activeRepo) {
+          this.postToSession(session, { type: 'noRepo' });
+          return;
         }
+
+        const pushedCache = this.pushCachedSessionState(session, activeRepo);
+        if (
+          session === this.panelSession &&
+          pushedCache &&
+          Date.now() - this.lastPrewarmCompletedAt <= 1500
+        ) {
+          return;
+        }
+
+        await this.refreshSessionState(session);
         return;
       }
 
@@ -597,95 +929,84 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (!nextRepoPath) {
           return;
         }
-        this.activeRepoPath = nextRepoPath;
-        this.loadedCommits = [];
-        this.selectedSha = undefined;
-        this.filter = {};
+        session.activeRepoPath = nextRepoPath;
+        session.loadedCommits = [];
+        session.selectedSha = undefined;
+        session.filter = {};
         void this.lastRepoStore.saveLastRepo(nextRepoPath);
-        void this.watcher.watchRepository(nextRepoPath);
+        this.updateEditorPanelTitle(session);
+        this.syncRepoWatchers();
 
-        const cached = this.repoStateCache.get(nextRepoPath);
-        if (cached) {
-          this.loadedCommits = cached.commits;
-          this.post({ type: 'stateUpdate', state: cached });
-          const firstSha = cached.commits[0]?.sha;
-          if (firstSha && firstSha !== WORKING_TREE_SHA) {
-            const cachedDetails = this.detailsCache.get(this.getDetailsCacheKey(nextRepoPath, firstSha));
-            if (cachedDetails) {
-              this.post({ type: 'commitDetails', details: cachedDetails });
-            }
-          }
-        }
-
-        await this.refreshState();
+        this.pushCachedSessionState(session, nextRepoPath);
+        await this.refreshSessionState(session);
         return;
       }
 
       case 'setFilter':
-        this.filter = msg.filter;
-        this.loadedCommits = [];
-        await this.refreshState();
+        session.filter = sanitizeLogFilter(msg.filter);
+        session.loadedCommits = [];
+        await this.refreshSessionState(session);
         return;
 
       case 'loadMoreCommits':
-        await this.refreshState(true);
+        await this.refreshSessionState(session, true);
         return;
 
       case 'selectCommit': {
-        if (!this.activeRepoPath) {
+        if (!session.activeRepoPath) {
           return;
         }
-        const repoPath = this.activeRepoPath;
-        this.selectedSha = msg.sha;
+        const repoPath = session.activeRepoPath;
+        session.selectedSha = msg.sha;
         if (msg.sha !== WORKING_TREE_SHA) {
           const cached = this.detailsCache.get(this.getDetailsCacheKey(repoPath, msg.sha));
           if (cached) {
-            this.post({ type: 'commitDetails', details: cached });
+            this.postToSession(session, { type: 'commitDetails', details: cached });
             return;
           }
         }
         try {
-          const preloaded = this.loadedCommits.find((c) => c.sha === msg.sha);
+          const preloaded = session.loadedCommits.find((c) => c.sha === msg.sha);
           const details = await getCommitDetails(this.executor, repoPath, msg.sha, preloaded);
           this.cacheDetails(repoPath, details);
-          if (this.activeRepoPath === repoPath && this.selectedSha === msg.sha) {
-            this.post({ type: 'commitDetails', details });
+          if (!session.disposed && session.activeRepoPath === repoPath && session.selectedSha === msg.sha) {
+            this.postToSession(session, { type: 'commitDetails', details });
           }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          this.post({ type: 'toast', level: 'error', message });
+          this.postToSession(session, { type: 'toast', level: 'error', message });
         }
         return;
       }
 
       case 'openDiff':
-        if (!this.activeRepoPath) {
+        if (!session.activeRepoPath) {
           return;
         }
-        await openCommitFileDiff(this.executor, this.activeRepoPath, msg.sha, msg.file);
+        await openCommitFileDiff(this.executor, session.activeRepoPath, msg.sha, msg.file);
         return;
 
       case 'openConflictFile':
-        if (!this.activeRepoPath) {
+        if (!session.activeRepoPath) {
           return;
         }
-        await openConflictedFileInMergeEditor(this.activeRepoPath, msg.filePath);
+        await openConflictedFileInMergeEditor(session.activeRepoPath, msg.filePath);
         return;
 
       case 'fetch':
-        await this.runGitOperation('Fetch', (repo) =>
+        await this.runGitOperation(session, 'Fetch', (repo) =>
           gitFetch(this.executor, repo, { prune: msg.prune, remote: msg.remote }),
         );
         return;
 
       case 'pull':
-        await this.runGitOperation(msg.rebase ? 'Pull --rebase' : 'Pull', (repo) =>
+        await this.runGitOperation(session, msg.rebase ? 'Pull --rebase' : 'Pull', (repo) =>
           gitPull(this.executor, repo, { rebase: msg.rebase }),
         );
         return;
 
       case 'push': {
-        if (!this.activeRepoPath) {
+        if (!session.activeRepoPath) {
           return;
         }
         if (msg.forceWithLease) {
@@ -698,10 +1019,10 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
             return;
           }
         }
-        const branches = await getBranches(this.executor, this.activeRepoPath);
+        const branches = await getBranches(this.executor, session.activeRepoPath);
         const current = branches.find((b) => b.current && !b.isRemote);
         const needsUpstream = Boolean(current && !current.upstream);
-        await this.runGitOperation('Push', (repo) =>
+        await this.runGitOperation(session, 'Push', (repo) =>
           gitPush(this.executor, repo, {
             forceWithLease: msg.forceWithLease,
             setUpstream: msg.setUpstream || needsUpstream,
@@ -712,7 +1033,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       }
 
       case 'checkout':
-        await this.runGitOperation(`Checkout ${msg.target}`, (repo) =>
+        await this.runGitOperation(session, `Checkout ${msg.target}`, (repo) =>
           gitCheckout(this.executor, repo, msg.target),
         );
         return;
@@ -725,7 +1046,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (!name?.trim()) {
           return;
         }
-        await this.runGitOperation(`Create Branch ${name.trim()}`, (repo) =>
+        await this.runGitOperation(session, `Create Branch ${name.trim()}`, (repo) =>
           gitCreateBranch(this.executor, repo, name.trim(), msg.startPoint, true),
         );
         return;
@@ -740,12 +1061,11 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (confirm !== 'Delete') {
           return;
         }
-        if (!this.activeRepoPath) {
+        if (!session.activeRepoPath) {
           return;
         }
-        const repo = this.activeRepoPath;
-        this.isMutating = true;
-        this.post({ type: 'loading', busy: true, label: `Delete ${display}` });
+        const repo = session.activeRepoPath;
+        this.beginRepoMutation(repo, `Delete ${display}`);
         try {
           await gitDeleteBranch(this.executor, repo, {
             name: msg.name,
@@ -773,9 +1093,8 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
             void vscode.window.showErrorMessage(`Git Orbit: ${message}`);
           }
         } finally {
-          this.isMutating = false;
-          this.post({ type: 'loading', busy: false });
-          await this.refreshState();
+          this.endRepoMutation(repo);
+          await this.refreshSessionsForRepo(repo);
         }
         return;
       }
@@ -789,7 +1108,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (!newName?.trim() || newName.trim() === cleanOld) {
           return;
         }
-        await this.runGitOperation(`Rename ${cleanOld} → ${newName.trim()}`, (repo) =>
+        await this.runGitOperation(session, `Rename ${cleanOld} → ${newName.trim()}`, (repo) =>
           gitRenameBranch(this.executor, repo, cleanOld, newName.trim()),
         );
         return;
@@ -803,7 +1122,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (!tagName?.trim()) {
           return;
         }
-        await this.runGitOperation(`Create Tag ${tagName.trim()}`, (repo) =>
+        await this.runGitOperation(session, `Create Tag ${tagName.trim()}`, (repo) =>
           gitCreateTag(this.executor, repo, tagName.trim(), msg.target),
         );
         return;
@@ -818,31 +1137,43 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (confirm !== 'Delete Tag') {
           return;
         }
-        await this.runGitOperation(`Delete Tag ${msg.name}`, (repo) =>
+        await this.runGitOperation(session, `Delete Tag ${msg.name}`, (repo) =>
           gitDeleteTag(this.executor, repo, msg.name),
         );
         return;
       }
 
       case 'merge':
-        await this.runGitOperation(`Merge ${msg.target}`, (repo) =>
+        await this.runGitOperation(session, `Merge ${msg.target}`, (repo) =>
           gitMerge(this.executor, repo, msg.target, msg.mode ?? 'default'),
         );
         return;
 
       case 'rebase':
-        await this.runGitOperation(`Rebase onto ${msg.onto}`, (repo) =>
+        await this.runGitOperation(session, `Rebase onto ${msg.onto}`, (repo) =>
           gitRebase(this.executor, repo, msg.onto),
         );
         return;
 
       case 'openInteractiveRebase': {
-        if (!this.activeRepoPath) {
+        if (!session.activeRepoPath) {
           return;
         }
-        const branches = await getBranches(this.executor, this.activeRepoPath);
+        const branches = await getBranches(this.executor, session.activeRepoPath);
         const curName = branches.find((b) => b.current && !b.isRemote)?.shortName ?? 'HEAD';
-        await this.rebasePanelManager.open(this.activeRepoPath, curName, msg.baseSha);
+        await this.rebasePanelManager.open(session.activeRepoPath, curName, msg.baseSha, {
+          viewColumn:
+            session.kind === 'editor'
+              ? (session.panel?.viewColumn ?? vscode.ViewColumn.Active)
+              : vscode.ViewColumn.Active,
+          onConflictReturn: () => {
+            if (session.kind === 'editor' && session.panel && !session.disposed) {
+              session.panel.reveal(session.panel.viewColumn, false);
+            } else {
+              void vscode.commands.executeCommand('gitOrbit.panelView.focus');
+            }
+          },
+        });
         return;
       }
 
@@ -853,7 +1184,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         if (stashMsg === undefined) {
           return;
         }
-        await this.runGitOperation('Stash Save', (repo) =>
+        await this.runGitOperation(session, 'Stash Save', (repo) =>
           gitStashSave(this.executor, repo, stashMsg, Boolean(msg.includeUntracked)),
         );
         return;
@@ -871,18 +1202,31 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
             return;
           }
         }
-        await this.runGitOperation(`Stash ${msg.action}`, (repo) =>
+        await this.runGitOperation(session, `Stash ${msg.action}`, (repo) =>
           gitStashAction(this.executor, repo, msg.index, msg.action),
         );
         return;
       }
 
-      case 'submoduleAction':
-        await this.runGitOperation(`Submodule ${msg.action}`, async (repo) => {
-          await gitSubmoduleAction(this.executor, repo, msg.action, msg.submodulePath);
-          this.repos = await discoverWorkspaceRepos(this.executor);
-        });
+      case 'submoduleAction': {
+        if (!session.activeRepoPath) {
+          return;
+        }
+        const repoPath = session.activeRepoPath;
+        this.beginRepoMutation(repoPath, `Submodule ${msg.action}`);
+        try {
+          await gitSubmoduleAction(this.executor, repoPath, msg.action, msg.submodulePath);
+          await this.discoverRepos(true);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.outputChannel.appendLine(`[Submodule ${msg.action} failed] ${message}`);
+          void vscode.window.showErrorMessage(`Git Orbit (Submodule ${msg.action}): ${message}`);
+        } finally {
+          this.endRepoMutation(repoPath);
+          await this.refreshReposAndState();
+        }
         return;
+      }
 
       case 'conflictOperation': {
         if (msg.action === 'abort') {
@@ -896,7 +1240,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
           }
         }
         const helperScriptPath = path.join(this.extensionUri.fsPath, 'dist', 'rebaseEditorHelper.cjs');
-        await this.runGitOperation(`${msg.target} --${msg.action}`, (repo) =>
+        await this.runGitOperation(session, `${msg.target} --${msg.action}`, (repo) =>
           gitConflictOperation(this.executor, repo, msg.target, msg.action, helperScriptPath),
         );
         return;
@@ -904,7 +1248,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
 
       case 'copyToClipboard':
         await vscode.env.clipboard.writeText(msg.text);
-        this.post({ type: 'toast', level: 'info', message: dict.copied });
+        this.postToSession(session, { type: 'toast', level: 'info', message: dict.copied });
         return;
 
       case 'openOutput':
@@ -917,6 +1261,14 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   dispose(): void {
-    this.watcher.dispose();
+    this.panelSession.disposed = true;
+    for (const watcher of this.watchers.values()) {
+      watcher.dispose();
+    }
+    this.watchers.clear();
+    for (const session of Array.from(this.editorSessions)) {
+      session.panel?.dispose();
+    }
+    this.editorSessions.clear();
   }
 }

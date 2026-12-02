@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { normalizeFontSettings, type FontSettings } from '../shared/fontSettings';
 import { t } from '../shared/i18n';
+import { parsePersistedOrbitState, sanitizeLogFilter } from '../shared/orbitSessionState';
 import type { ExtensionToWebviewMessage, LocaleCode } from '../shared/protocol';
 import type { CommitDetails, RepositoryState } from '../shared/types';
 import { CommitDetailPane } from './components/CommitDetailPane';
@@ -14,20 +15,25 @@ import { Toolbar } from './components/Toolbar';
 import {
   applyFontSettingsToDocument,
   getBootConfig,
+  getPersistedState,
   postToExtension,
+  setPersistedState,
   useExtensionMessages,
 } from './hooks/useVscodeApi';
 import './styles/theme.css';
 
-const PanelApp: React.FC<{ initialLocale: LocaleCode; initialFontSettings: FontSettings }> = ({
-  initialLocale,
-  initialFontSettings,
-}) => {
+const PanelApp: React.FC<{
+  mode: 'panel' | 'editor';
+  initialLocale: LocaleCode;
+  initialFontSettings: FontSettings;
+}> = ({ mode, initialLocale, initialFontSettings }) => {
   const [locale] = useState<LocaleCode>(initialLocale);
   const [fontSettings, setFontSettings] = useState<FontSettings>(initialFontSettings);
   const [repoState, setRepoState] = useState<RepositoryState | undefined>();
   const [noRepo, setNoRepo] = useState(false);
-  const [selectedSha, setSelectedSha] = useState<string | undefined>();
+  const [selectedSha, setSelectedSha] = useState<string | undefined>(() =>
+    mode === 'editor' ? parsePersistedOrbitState(getPersistedState()).selectedSha : undefined,
+  );
   const [commitDetails, setCommitDetails] = useState<CommitDetails | undefined>();
   const commitDetailsRef = useRef<CommitDetails | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -87,6 +93,17 @@ const PanelApp: React.FC<{ initialLocale: LocaleCode; initialFontSettings: FontS
   useEffect(() => {
     postToExtension({ type: 'ready' });
   }, []);
+
+  useEffect(() => {
+    if (mode !== 'editor' || !repoState) {
+      return;
+    }
+    setPersistedState({
+      activeRepoPath: repoState.activeRepoPath,
+      filter: sanitizeLogFilter(repoState.filter),
+      selectedSha,
+    });
+  }, [mode, repoState, selectedSha]);
 
   useEffect(() => {
     if (!toast) {
@@ -210,7 +227,11 @@ if (container) {
     boot.mode === 'interactive-rebase' ? (
       <InteractiveRebaseView initialLocale={boot.locale} />
     ) : (
-      <PanelApp initialLocale={boot.locale} initialFontSettings={boot.fontSettings} />
+      <PanelApp
+        mode={boot.mode === 'editor' ? 'editor' : 'panel'}
+        initialLocale={boot.locale}
+        initialFontSettings={boot.fontSettings}
+      />
     ),
   );
 }

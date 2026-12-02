@@ -33,8 +33,12 @@ export function activate(context: vscode.ExtensionContext): void {
         retainContextWhenHidden: true,
       },
     }),
+    vscode.window.registerWebviewPanelSerializer(OrbitViewProvider.editorViewType, orbitProvider),
     vscode.commands.registerCommand('gitOrbit.focus', () => {
       void vscode.commands.executeCommand('gitOrbit.panelView.focus');
+    }),
+    vscode.commands.registerCommand('gitOrbit.openInEditor', () => {
+      orbitProvider.openInEditor();
     }),
     vscode.commands.registerCommand('gitOrbit.refresh', () => {
       void orbitProvider.refreshReposAndState();

@@ -4,6 +4,7 @@
   "container.title": "Git Orbit",
   "view.name": "Git Orbit",
   "cmd.focus": "Git Orbit パネルにフォーカス",
+  "cmd.openInEditor": "エディタータブで開く",
   "cmd.refresh": "グラフを更新",
   "cmd.fetch": "リモートを Fetch",
   "cmd.openOutput": "Git Orbit 実行ログを表示",

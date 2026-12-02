@@ -8,16 +8,26 @@ import { getInteractiveRebaseRange, runInteractiveRebase } from '../git/interact
 import { getInProgressOperation, getWorkingTreeStatus } from '../git/logParser';
 import { buildWebviewHtml, readFontSettings } from './webviewHtml';
 
+export interface RebaseOpenOptions {
+  viewColumn?: vscode.ViewColumn;
+  onConflictReturn?: () => void;
+}
+
 export class RebasePanelManager {
   private activePanel?: vscode.WebviewPanel;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly executor: GitExecutor,
-    private readonly onRebaseFinished: () => Promise<void>,
+    private readonly onRebaseFinished: (repoPath: string) => Promise<void>,
   ) {}
 
-  async open(repoPath: string, branchName: string, clickedSha: string): Promise<void> {
+  async open(
+    repoPath: string,
+    branchName: string,
+    clickedSha: string,
+    options?: RebaseOpenOptions,
+  ): Promise<void> {
     const locale = resolveLocale(vscode.env.language);
     const range = await getInteractiveRebaseRange(this.executor, repoPath, clickedSha);
 
@@ -37,13 +47,18 @@ export class RebasePanelManager {
     const panel = vscode.window.createWebviewPanel(
       'gitOrbit.interactiveRebase',
       `Interactive Rebase (${branchName})`,
-      vscode.ViewColumn.One,
+      options?.viewColumn ?? vscode.ViewColumn.Active,
       {
         enableScripts: true,
         retainContextWhenHidden: true,
         localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
       },
     );
+
+    panel.iconPath = {
+      light: vscode.Uri.joinPath(this.extensionUri, 'resources', 'orbit-icon-light.svg'),
+      dark: vscode.Uri.joinPath(this.extensionUri, 'resources', 'orbit-icon-dark.svg'),
+    };
 
     this.activePanel = panel;
     panel.webview.html = buildWebviewHtml(
@@ -85,7 +100,7 @@ export class RebasePanelManager {
         try {
           await runInteractiveRebase(this.executor, repoPath, msg.baseSha, msg.items, helperScriptPath);
           panel.dispose();
-          await this.onRebaseFinished();
+          await this.onRebaseFinished(repoPath);
           void vscode.window.showInformationMessage(
             locale === 'ja' ? 'Interactive Rebase が完了しました。' : 'Interactive Rebase completed successfully.',
           );
@@ -93,14 +108,18 @@ export class RebasePanelManager {
           const wt = await getWorkingTreeStatus(this.executor, repoPath);
           const inProg = await getInProgressOperation(this.executor, repoPath, wt.conflictedFiles);
           if (inProg.type === 'rebase') {
-            // Paused due to conflict -> close modal tab and guide user to Conflict Banner in bottom panel
+            // Paused due to conflict -> close modal tab and guide user to Conflict Banner in originating view
             panel.dispose();
-            await this.onRebaseFinished();
-            void vscode.commands.executeCommand('gitOrbit.panelView.focus');
+            await this.onRebaseFinished(repoPath);
+            if (options?.onConflictReturn) {
+              options.onConflictReturn();
+            } else {
+              void vscode.commands.executeCommand('gitOrbit.panelView.focus');
+            }
             void vscode.window.showWarningMessage(
               locale === 'ja'
-                ? `${t(locale).inProgressRebase}: コンフリクトが発生しました。Git Orbit パネル上部のバナーから解消して Continue してください。`
-                : 'Rebase paused due to conflicts. Resolve them from the Git Orbit panel banner and click Continue.',
+                ? `${t(locale).inProgressRebase}: コンフリクトが発生しました。Git Orbit 上部のバナーから解消して Continue してください。`
+                : 'Rebase paused due to conflicts. Resolve them from the Git Orbit banner and click Continue.',
             );
           } else {
             const errMsg = err instanceof Error ? err.message : String(err);

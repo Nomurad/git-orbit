@@ -8,6 +8,7 @@ import type {
 } from './types';
 
 export type LocaleCode = 'ja' | 'en';
+export type WebviewMode = 'panel' | 'editor' | 'interactive-rebase';
 
 export type WebviewToExtensionMessage =
   | { type: 'ready' }
@@ -41,7 +42,7 @@ export type WebviewToExtensionMessage =
   | { type: 'cancelInteractiveRebase' };
 
 export type ExtensionToWebviewMessage =
-  | { type: 'init'; locale: LocaleCode; mode: 'panel' | 'interactive-rebase' }
+  | { type: 'init'; locale: LocaleCode; mode: WebviewMode }
   | { type: 'fontSettings'; settings: FontSettings }
   | { type: 'stateUpdate'; state: RepositoryState; appendCommits?: boolean }
   | { type: 'commitDetails'; details: CommitDetails }

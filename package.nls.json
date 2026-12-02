@@ -4,6 +4,7 @@
   "container.title": "Git Orbit",
   "view.name": "Git Orbit",
   "cmd.focus": "Focus Git Orbit Panel",
+  "cmd.openInEditor": "Open in Editor Tab",
   "cmd.refresh": "Refresh Graph",
   "cmd.fetch": "Fetch Remote",
   "cmd.openOutput": "Show Git Orbit Output Log",

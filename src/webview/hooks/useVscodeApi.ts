@@ -4,9 +4,11 @@ import {
   normalizeFontSettings,
   type FontSettings,
 } from '../../shared/fontSettings';
+import type { OrbitPersistedState } from '../../shared/orbitSessionState';
 import type {
   ExtensionToWebviewMessage,
   LocaleCode,
+  WebviewMode,
   WebviewToExtensionMessage,
 } from '../../shared/protocol';
 
@@ -20,7 +22,7 @@ declare global {
   interface Window {
     acquireVsCodeApi?: () => VsCodeWebviewApi;
     __GIT_ORBIT_BOOT__?: {
-      mode: 'panel' | 'interactive-rebase';
+      mode: WebviewMode;
       locale: LocaleCode;
       fontSettings?: FontSettings;
     };
@@ -48,6 +50,14 @@ export function postToExtension(message: WebviewToExtensionMessage): void {
   getApi().postMessage(message);
 }
 
+export function getPersistedState(): unknown {
+  return getApi().getState();
+}
+
+export function setPersistedState(state: OrbitPersistedState): void {
+  getApi().setState(state);
+}
+
 export function useExtensionMessages(handler: (msg: ExtensionToWebviewMessage) => void): void {
   useEffect(() => {
     const listener = (event: MessageEvent<ExtensionToWebviewMessage>) => {
@@ -68,7 +78,7 @@ export function applyFontSettingsToDocument(settings: FontSettings): void {
 }
 
 export function getBootConfig(): {
-  mode: 'panel' | 'interactive-rebase';
+  mode: WebviewMode;
   locale: LocaleCode;
   fontSettings: FontSettings;
 } {

@@ -5,7 +5,7 @@ import {
   normalizeFontSettings,
   type FontSettings,
 } from '../../shared/fontSettings';
-import type { LocaleCode } from '../../shared/protocol';
+import type { LocaleCode, WebviewMode } from '../../shared/protocol';
 
 /**
  * Reads and normalizes Git Orbit font settings from VS Code workspace configuration.
@@ -21,7 +21,7 @@ export function readFontSettings(): FontSettings {
 export function buildWebviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
-  mode: 'panel' | 'interactive-rebase',
+  mode: WebviewMode,
   locale: LocaleCode,
   fontSettings: FontSettings = readFontSettings(),
 ): string {
@@ -39,7 +39,7 @@ export function buildWebviewHtml(
     .replace(/&/g, '\\u0026');
 
   return `<!DOCTYPE html>
-<html lang="${locale}">
+<html lang="${locale}" data-orbit-host="${mode}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
