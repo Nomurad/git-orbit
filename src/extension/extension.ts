@@ -1,6 +1,10 @@
 import * as vscode from 'vscode';
 import { createVsCodeGitExecutor } from './git/vscodeGitBridge';
-import { GIT_ORBIT_SCHEME, GitOrbitContentProvider } from './providers/gitContentProvider';
+import {
+  GIT_ORBIT_SCHEME,
+  GitOrbitContentProvider,
+  openFileFromGitOrbitUri,
+} from './providers/gitContentProvider';
 import { OrbitViewProvider } from './providers/orbitViewProvider';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -40,6 +44,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('gitOrbit.openOutput', () => {
       outputChannel.show(true);
+    }),
+    vscode.commands.registerCommand('gitOrbit.openFile', (uri?: vscode.Uri) => {
+      void openFileFromGitOrbitUri(uri);
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       void orbitProvider.refreshReposAndState();

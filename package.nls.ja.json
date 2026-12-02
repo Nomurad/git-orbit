@@ -7,6 +7,7 @@
   "cmd.refresh": "グラフを更新",
   "cmd.fetch": "リモートを Fetch",
   "cmd.openOutput": "Git Orbit 実行ログを表示",
+  "cmd.openFile": "ファイルを開く",
   "config.autoFetch.enabled": "バックグラウンドでの定期的な git fetch を有効にします。",
   "config.autoFetch.intervalMinutes": "Auto-Fetch 有効時の実行間隔（分）を指定します。",
   "config.repositoryScanDepth": "ワークスペースフォルダ配下で Git リポジトリを探索する最大階層数（デフォルト: 2）。",

@@ -67,6 +67,12 @@
         "title": "%cmd.openOutput%",
         "category": "Git Orbit",
         "icon": "$(output)"
+      },
+      {
+        "command": "gitOrbit.openFile",
+        "title": "%cmd.openFile%",
+        "category": "Git Orbit",
+        "icon": "$(go-to-file)"
       }
     ],
     "menus": {
@@ -80,6 +86,13 @@
           "command": "gitOrbit.openOutput",
           "when": "view == gitOrbit.panelView",
           "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "gitOrbit.openFile",
+          "when": "resourceScheme == git-orbit",
+          "group": "navigation@1"
         }
       ]
     },

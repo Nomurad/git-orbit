@@ -7,6 +7,7 @@
   "cmd.refresh": "Refresh Graph",
   "cmd.fetch": "Fetch Remote",
   "cmd.openOutput": "Show Git Orbit Output Log",
+  "cmd.openFile": "Open File",
   "config.autoFetch.enabled": "Enable periodic background git fetch.",
   "config.autoFetch.intervalMinutes": "Interval in minutes for background git fetch when autoFetch is enabled.",
   "config.repositoryScanDepth": "Maximum directory depth to scan for Git repositories under each workspace folder (default: 2).",

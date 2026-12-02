@@ -1,7 +1,11 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { resolveLocale, t } from '../../shared/i18n';
 import { WORKING_TREE_SHA, type ChangedFile } from '../../shared/types';
 import type { GitExecutor } from '../git/gitExecutor';
+import { getVsCodeGitApi, tryBuildVsCodeGitUri } from '../git/vscodeGitBridge';
+import { parseGitOrbitQuery, planCommitFileDiff } from './diffUriPlanner';
 
 export const GIT_ORBIT_SCHEME = 'git-orbit';
 const EMPTY_REV = '__EMPTY__';
@@ -25,17 +29,13 @@ export class GitOrbitContentProvider implements vscode.TextDocumentContentProvid
   constructor(private readonly executor: GitExecutor) {}
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-    const params = new URLSearchParams(uri.query);
-    const repoPath = params.get('repo');
-    const rev = params.get('rev');
-    const filePath = params.get('path');
-
-    if (!repoPath || !rev || !filePath || rev === EMPTY_REV) {
+    const parsed = parseGitOrbitQuery(uri.query);
+    if (!parsed || parsed.rev === EMPTY_REV) {
       return '';
     }
 
-    const res = await this.executor.exec(['show', `${rev}:${filePath}`], {
-      cwd: repoPath,
+    const res = await this.executor.exec(['show', `${parsed.rev}:${parsed.filePath}`], {
+      cwd: parsed.repoPath,
       allowNonZeroExit: true,
     });
     return res.exitCode === 0 ? res.stdout : '';
@@ -48,57 +48,112 @@ export async function openCommitFileDiff(
   sha: string,
   file: ChangedFile,
 ): Promise<void> {
-  const fileName = path.basename(file.path);
+  let parentRev: string | undefined;
+  let gitApi;
 
   if (sha === WORKING_TREE_SHA) {
-    const wtUri = vscode.Uri.file(path.resolve(repoPath, file.path));
-    if (file.status === '?' || file.status === 'A') {
-      const leftUri = buildGitOrbitUri(repoPath, EMPTY_REV, file.path);
-      await vscode.commands.executeCommand('vscode.diff', leftUri, wtUri, `${fileName} (Working Tree)`);
-      return;
-    }
-    if (file.status === 'D') {
-      const leftUri = buildGitOrbitUri(repoPath, 'HEAD', file.oldPath ?? file.path);
-      const rightUri = buildGitOrbitUri(repoPath, EMPTY_REV, file.path);
-      await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, `${fileName} (Deleted in Working Tree)`);
-      return;
-    }
-    const leftUri = buildGitOrbitUri(repoPath, 'HEAD', file.oldPath ?? file.path);
-    await vscode.commands.executeCommand('vscode.diff', leftUri, wtUri, `${fileName} (HEAD ↔ Working Tree)`);
-    return;
+    gitApi = await getVsCodeGitApi();
+  } else {
+    const [api, parentRes] = await Promise.all([
+      getVsCodeGitApi(),
+      executor.exec(['show', '-s', '--format=%P', sha], {
+        cwd: repoPath,
+        allowNonZeroExit: true,
+      }),
+    ]);
+    gitApi = api;
+    const parents = parentRes.exitCode === 0 ? parentRes.stdout.trim().split(' ').filter(Boolean) : [];
+    parentRev = parents[0];
   }
 
-  // Determine first parent of sha
-  const parentRes = await executor.exec(['show', '-s', '--format=%P', sha], {
-    cwd: repoPath,
-    allowNonZeroExit: true,
-  });
-  const parents = parentRes.exitCode === 0 ? parentRes.stdout.trim().split(' ').filter(Boolean) : [];
-  const parentRev = parents[0];
-  const shortSha = sha.slice(0, 7);
-
-  if (file.status === 'A' || !parentRev) {
-    const leftUri = buildGitOrbitUri(repoPath, EMPTY_REV, file.path);
-    const rightUri = buildGitOrbitUri(repoPath, sha, file.path);
-    await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, `${fileName} (${shortSha} · Added)`);
-    return;
-  }
-
-  if (file.status === 'D') {
-    const leftUri = buildGitOrbitUri(repoPath, parentRev, file.oldPath ?? file.path);
-    const rightUri = buildGitOrbitUri(repoPath, EMPTY_REV, file.path);
-    await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, `${fileName} (${shortSha} · Deleted)`);
-    return;
-  }
-
-  const leftUri = buildGitOrbitUri(repoPath, parentRev, file.oldPath ?? file.path);
-  const rightUri = buildGitOrbitUri(repoPath, sha, file.path);
-  await vscode.commands.executeCommand(
-    'vscode.diff',
-    leftUri,
-    rightUri,
-    `${fileName} (${parentRev.slice(0, 7)} ↔ ${shortSha})`,
+  const plan = planCommitFileDiff(
+    { sha, parentRev, file },
+    {
+      workingTreeUri: (filePath) => vscode.Uri.file(path.resolve(repoPath, filePath)),
+      revisionUri: (rev, filePath) =>
+        tryBuildVsCodeGitUri(repoPath, rev, filePath, gitApi) ??
+        buildGitOrbitUri(repoPath, rev, filePath),
+      emptyUri: (filePath) => buildGitOrbitUri(repoPath, EMPTY_REV, filePath),
+    },
   );
+
+  await vscode.commands.executeCommand('vscode.diff', plan.leftUri, plan.rightUri, plan.title);
+}
+
+function resolveGitOrbitTargetUri(uri?: vscode.Uri): vscode.Uri | undefined {
+  if (uri?.scheme === GIT_ORBIT_SCHEME) {
+    return uri;
+  }
+
+  const activeDocUri = vscode.window.activeTextEditor?.document.uri;
+  if (activeDocUri?.scheme === GIT_ORBIT_SCHEME) {
+    return activeDocUri;
+  }
+
+  const activeTabInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  if (activeTabInput instanceof vscode.TabInputTextDiff) {
+    if (activeTabInput.modified.scheme === GIT_ORBIT_SCHEME) {
+      return activeTabInput.modified;
+    }
+    if (activeTabInput.original.scheme === GIT_ORBIT_SCHEME) {
+      return activeTabInput.original;
+    }
+  }
+
+  return undefined;
+}
+
+function resolvePreservedSelection(targetUri: vscode.Uri): vscode.Range | undefined {
+  const activeEditor = vscode.window.activeTextEditor;
+  if (!activeEditor) {
+    return undefined;
+  }
+
+  const activeUriStr = activeEditor.document.uri.toString();
+  const targetUriStr = targetUri.toString();
+  if (activeUriStr === targetUriStr) {
+    return activeEditor.selection;
+  }
+
+  const activeTabInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  if (
+    activeTabInput instanceof vscode.TabInputTextDiff &&
+    (activeTabInput.modified.toString() === targetUriStr ||
+      activeTabInput.original.toString() === targetUriStr) &&
+    (activeUriStr === activeTabInput.modified.toString() ||
+      activeUriStr === activeTabInput.original.toString())
+  ) {
+    return activeEditor.selection;
+  }
+
+  return undefined;
+}
+
+/**
+ * Fallback opener for `git-orbit:` diff/revision editors when `vscode.git` does not manage the repo.
+ */
+export async function openFileFromGitOrbitUri(uri?: vscode.Uri): Promise<void> {
+  const targetUri = resolveGitOrbitTargetUri(uri);
+  if (!targetUri) {
+    return;
+  }
+
+  const parsed = parseGitOrbitQuery(targetUri.query);
+  if (!parsed) {
+    return;
+  }
+
+  const absPath = path.resolve(parsed.repoPath, parsed.filePath);
+  if (!fs.existsSync(absPath)) {
+    const locale = resolveLocale(vscode.env.language);
+    void vscode.window.showWarningMessage(t(locale).fileNotFoundInWorkingTree(parsed.filePath));
+    return;
+  }
+
+  const selection = resolvePreservedSelection(targetUri);
+  await vscode.window.showTextDocument(vscode.Uri.file(absPath), {
+    selection,
+  });
 }
 
 export async function openConflictedFileInMergeEditor(repoPath: string, filePath: string): Promise<void> {

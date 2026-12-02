@@ -1,13 +1,58 @@
 import * as vscode from 'vscode';
 import type { RepoInfo } from '../../shared/types';
+import { resolveVsCodeGitUri } from '../providers/diffUriPlanner';
 import { GitExecutor, type GitBinaryConfig } from './gitExecutor';
 import { scanWorkspaceGitRepositories } from './repoScanner';
 
+export interface VsCodeGitApi {
+  git: { path: string };
+  repositories: Array<{ rootUri: vscode.Uri }>;
+  getRepository?(uri: vscode.Uri): { rootUri: vscode.Uri } | null;
+  toGitUri?(uri: vscode.Uri, ref: string): vscode.Uri;
+}
+
 interface VsCodeGitExtensionExports {
-  getAPI(version: 1): {
-    git: { path: string };
-    repositories: Array<{ rootUri: vscode.Uri }>;
-  };
+  getAPI(version: 1): VsCodeGitApi;
+}
+
+/**
+ * Returns the active `vscode.git` API if available, activating the built-in extension when needed.
+ */
+export async function getVsCodeGitApi(): Promise<VsCodeGitApi | undefined> {
+  try {
+    const ext = vscode.extensions.getExtension<VsCodeGitExtensionExports>('vscode.git');
+    if (!ext) {
+      return undefined;
+    }
+    if (!ext.isActive) {
+      await ext.activate();
+    }
+    return ext.exports?.getAPI(1);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Builds a native `git:` URI using the `vscode.git` extension API when the repository is managed by it.
+ */
+export function tryBuildVsCodeGitUri(
+  repoPath: string,
+  rev: string,
+  filePath: string,
+  api?: VsCodeGitApi,
+): vscode.Uri | undefined {
+  try {
+    return resolveVsCodeGitUri({
+      repoPath,
+      rev,
+      filePath,
+      api,
+      joinRepoFileUri: (rootUri, segments) => vscode.Uri.joinPath(rootUri, ...segments),
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 export function createVsCodeGitExecutor(outputChannel: vscode.OutputChannel): GitExecutor {

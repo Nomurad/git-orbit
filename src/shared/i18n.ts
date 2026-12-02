@@ -102,6 +102,8 @@ const dictionary = {
     promptRenameBranch: (oldName: string) => `Rename branch "${oldName}" to`,
     promptNewTag: 'Enter new tag name',
     promptStashMessage: 'Optional stash message (leave empty for default)',
+    fileNotFoundInWorkingTree: (filePath: string) =>
+      `File does not exist in working tree: ${filePath}`,
   },
   ja: {
     noRepoTitle: 'Git リポジトリが見つかりません',
@@ -197,6 +199,8 @@ const dictionary = {
     promptRenameBranch: (oldName: string) => `ブランチ "${oldName}" の新しい名前を入力してください`,
     promptNewTag: '新しいタグ名を入力してください',
     promptStashMessage: 'Stash メッセージを入力（空欄でデフォルト）',
+    fileNotFoundInWorkingTree: (filePath: string) =>
+      `作業ツリーにファイルが存在しません: ${filePath}`,
   },
 } as const;
 
