@@ -21,7 +21,7 @@ const IGNORED_DIRS = new Set([
   'System Volume Information',
 ]);
 
-function resolveGitDirSync(repoRoot: string): string | undefined {
+export function resolveGitDirSync(repoRoot: string): string | undefined {
   const dotGit = path.join(repoRoot, '.git');
   try {
     const stat = fs.statSync(dotGit);

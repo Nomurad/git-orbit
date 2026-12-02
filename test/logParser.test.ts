@@ -7,9 +7,11 @@ import {
   getBranches,
   getCommitDetails,
   getCommitLog,
+  getRefs,
   getStashes,
   getTags,
   getWorkingTreeStatus,
+  parseAllRefsOutput,
   parseForEachRefBranches,
   parsePorcelainStatusZ,
   parseSubmoduleStatusLines,
@@ -97,6 +99,35 @@ describe('logParser unit parsers', () => {
       { path: 'libs/conflicted', status: 'conflict' },
     ]);
   });
+
+  it('parses combined refs output for branches, symrefs, and descending creator-date tags', () => {
+    const raw = [
+      '*\x00refs/heads/main\x00main\x001111111\x00\x00origin/main\x00ahead 3, behind 1\x00\x001700000100',
+      ' \x00refs/remotes/origin/main\x00origin/main\x002222222\x00\x00\x00\x00\x001700000050',
+      ' \x00refs/remotes/origin/HEAD\x00origin/HEAD\x002222222\x00\x00\x00\x00refs/remotes/origin/main\x001700000050',
+      ' \x00refs/tags/v0.1.0\x00v0.1.0\x00aaaa111\x00\x00\x00\x00\x001700000000',
+      ' \x00refs/tags/v0.2.0\x00v0.2.0\x00tagobj99\x00bbbb222\x00\x00\x00\x001700000500',
+    ].join('\n');
+
+    const { branches, tags } = parseAllRefsOutput(raw);
+    expect(branches).toHaveLength(2);
+    expect(branches[0]).toMatchObject({
+      shortName: 'main',
+      current: true,
+      ahead: 3,
+      behind: 1,
+      upstream: 'origin/main',
+    });
+    expect(branches[1]).toMatchObject({
+      shortName: 'origin/main',
+      isRemote: true,
+      remoteName: 'origin',
+    });
+    expect(tags).toEqual([
+      { name: 'v0.2.0', sha: 'bbbb222' },
+      { name: 'v0.1.0', sha: 'aaaa111' },
+    ]);
+  });
 });
 
 describe('logParser & operations real Git integration', () => {
@@ -149,6 +180,17 @@ describe('logParser & operations real Git integration', () => {
     const mergeDetails = await getCommitDetails(executor, repo, headBranch.sha);
     expect(mergeDetails.parents).toHaveLength(2);
     expect(mergeDetails.files.map((f) => f.path)).toContain('feature.txt');
+
+    // Inspect combined getRefs + preloadedCommit fast path (skips redundant git show -s)
+    const combinedRefs = await getRefs(executor, repo);
+    expect(combinedRefs.branches.map((b) => b.shortName).sort()).toEqual(['feature/alpha', 'main']);
+    expect(combinedRefs.tags[0]?.name).toBe('v0.1.0');
+
+    const preloadedMerge = logRes.commits.find((c) => c.sha === headBranch.sha)!;
+    const fastDetails = await getCommitDetails(executor, repo, headBranch.sha, preloadedMerge);
+    expect(fastDetails.sha).toBe(mergeDetails.sha);
+    expect(fastDetails.subject).toBe(mergeDetails.subject);
+    expect(fastDetails.files).toEqual(mergeDetails.files);
 
     // Pop stash and verify working tree details
     await gitStashAction(executor, repo, 0, 'pop');

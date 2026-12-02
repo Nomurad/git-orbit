@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { t } from '../shared/i18n';
 import type { ExtensionToWebviewMessage, LocaleCode } from '../shared/protocol';
@@ -19,6 +19,7 @@ const PanelApp: React.FC<{ initialLocale: LocaleCode }> = ({ initialLocale }) =>
   const [noRepo, setNoRepo] = useState(false);
   const [selectedSha, setSelectedSha] = useState<string | undefined>();
   const [commitDetails, setCommitDetails] = useState<CommitDetails | undefined>();
+  const commitDetailsRef = useRef<CommitDetails | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | undefined>();
   const [toast, setToast] = useState<{ level: 'info' | 'error'; message: string } | undefined>();
@@ -43,13 +44,14 @@ const PanelApp: React.FC<{ initialLocale: LocaleCode }> = ({ initialLocale }) =>
             return prev;
           }
           const first = msg.state.commits[0]?.sha;
-          if (first) {
+          if (first && commitDetailsRef.current?.sha !== first) {
             postToExtension({ type: 'selectCommit', sha: first });
           }
           return first;
         });
         break;
       case 'commitDetails':
+        commitDetailsRef.current = msg.details;
         setCommitDetails(msg.details);
         break;
       case 'loading':

@@ -17,9 +17,165 @@ import {
   type WorkingTreeSummary,
 } from '../../shared/types';
 import type { GitExecutor } from './gitExecutor';
+import { resolveGitDirSync } from './repoScanner';
 
 const FIELD_SEP = '\x1f';
 const RECORD_SEP = '\x00';
+
+function resolveCommonGitDirSync(gitDir: string): string {
+  const commondirFile = path.join(gitDir, 'commondir');
+  if (!fs.existsSync(commondirFile)) {
+    return gitDir;
+  }
+  try {
+    const rel = fs.readFileSync(commondirFile, 'utf8').trim();
+    if (rel) {
+      return path.isAbsolute(rel) ? rel : path.resolve(gitDir, rel);
+    }
+  } catch {
+    // ignore
+  }
+  return gitDir;
+}
+
+function hasCommitGraphSync(repoPath: string): boolean {
+  const gitDir = resolveGitDirSync(repoPath);
+  if (!gitDir) {
+    return false;
+  }
+  const commonDir = resolveCommonGitDirSync(gitDir);
+  return (
+    fs.existsSync(path.join(commonDir, 'objects', 'info', 'commit-graph')) ||
+    fs.existsSync(path.join(commonDir, 'objects', 'info', 'commit-graphs'))
+  );
+}
+
+export function readStashShasSync(repoPath: string): string[] {
+  const gitDir = resolveGitDirSync(repoPath);
+  if (!gitDir) {
+    return [];
+  }
+  const commonDir = resolveCommonGitDirSync(gitDir);
+  const shas = new Set<string>();
+  const stashLog = path.join(commonDir, 'logs', 'refs', 'stash');
+  if (fs.existsSync(stashLog)) {
+    try {
+      const content = fs.readFileSync(stashLog, 'utf8');
+      for (const line of content.split(/\r?\n/)) {
+        const match = line.match(/^[0-9a-fA-F]{40}\s+([0-9a-fA-F]{40})\s/);
+        if (match) {
+          shas.add(match[1]);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const stashRef = path.join(commonDir, 'refs', 'stash');
+  if (fs.existsSync(stashRef)) {
+    try {
+      const sha = fs.readFileSync(stashRef, 'utf8').trim();
+      if (/^[0-9a-fA-F]{40}$/.test(sha)) {
+        shas.add(sha);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return Array.from(shas);
+}
+
+function parseBranchFields(
+  headMark: string,
+  refname: string,
+  shortName: string,
+  sha: string,
+  upstream: string,
+  track: string,
+): BranchInfo {
+  const isRemote = refname.startsWith('refs/remotes/');
+  let remoteName: string | undefined;
+  if (isRemote) {
+    const slashIdx = shortName.indexOf('/');
+    if (slashIdx > 0) {
+      remoteName = shortName.slice(0, slashIdx);
+    }
+  }
+
+  let ahead = 0;
+  let behind = 0;
+  if (track) {
+    const aheadMatch = track.match(/ahead\s+(\d+)/);
+    const behindMatch = track.match(/behind\s+(\d+)/);
+    if (aheadMatch) {
+      ahead = Number.parseInt(aheadMatch[1], 10);
+    }
+    if (behindMatch) {
+      behind = Number.parseInt(behindMatch[1], 10);
+    }
+  }
+
+  return {
+    name: refname,
+    shortName,
+    isRemote,
+    remoteName,
+    current: headMark === '*',
+    sha,
+    upstream: upstream || undefined,
+    ahead,
+    behind,
+  };
+}
+
+export function parseAllRefsOutput(raw: string): { branches: BranchInfo[]; tags: TagInfo[] } {
+  if (!raw.trim()) {
+    return { branches: [], tags: [] };
+  }
+
+  const branches: BranchInfo[] = [];
+  const rawTags: Array<{ name: string; sha: string; creatorDate: number }> = [];
+
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line) {
+      continue;
+    }
+    const [headMark, refname, shortName, objSha, peeledSha, upstream, track, symref, creatorDateRaw] =
+      line.split('\x00');
+    if (!refname || !objSha || symref) {
+      continue;
+    }
+
+    if (refname.startsWith('refs/tags/')) {
+      const creatorDate = Number.parseInt(creatorDateRaw || '0', 10) || 0;
+      rawTags.push({
+        name: shortName,
+        sha: peeledSha || objSha,
+        creatorDate,
+      });
+    } else if (refname.startsWith('refs/heads/') || refname.startsWith('refs/remotes/')) {
+      branches.push(parseBranchFields(headMark, refname, shortName, objSha, upstream, track));
+    }
+  }
+
+  rawTags.sort((a, b) => b.creatorDate - a.creatorDate);
+  const tags: TagInfo[] = rawTags.map(({ name, sha }) => ({ name, sha }));
+
+  return { branches, tags };
+}
+
+export async function getRefs(
+  executor: GitExecutor,
+  repoPath: string,
+): Promise<{ branches: BranchInfo[]; tags: TagInfo[] }> {
+  const format =
+    '%(HEAD)%00%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref)%00%(creatordate:unix)';
+  const res = await executor.exec(
+    ['for-each-ref', `--format=${format}`, 'refs/heads', 'refs/remotes', 'refs/tags'],
+    { cwd: repoPath, noOptionalLocks: true },
+  );
+  return parseAllRefsOutput(res.stdout);
+}
 
 export function parseForEachRefBranches(raw: string): BranchInfo[] {
   if (!raw.trim()) {
@@ -76,6 +232,7 @@ export async function getBranches(executor: GitExecutor, repoPath: string): Prom
     '%(HEAD)%00%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref)';
   const res = await executor.exec(['for-each-ref', `--format=${format}`, 'refs/heads', 'refs/remotes'], {
     cwd: repoPath,
+    noOptionalLocks: true,
   });
   return parseForEachRefBranches(res.stdout);
 }
@@ -104,7 +261,7 @@ export function parseTagsOutput(raw: string): TagInfo[] {
 export async function getTags(executor: GitExecutor, repoPath: string): Promise<TagInfo[]> {
   const res = await executor.exec(
     ['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%00%(objectname)%00%(*objectname)', 'refs/tags'],
-    { cwd: repoPath },
+    { cwd: repoPath, noOptionalLocks: true },
   );
   return parseTagsOutput(res.stdout);
 }
@@ -148,9 +305,20 @@ export function parseStashListOutput(raw: string): StashEntry[] {
 }
 
 export async function getStashes(executor: GitExecutor, repoPath: string): Promise<StashEntry[]> {
+  const gitDir = resolveGitDirSync(repoPath);
+  if (gitDir) {
+    const commonDir = resolveCommonGitDirSync(gitDir);
+    const hasStashRef = fs.existsSync(path.join(commonDir, 'refs', 'stash'));
+    const hasStashLog = fs.existsSync(path.join(commonDir, 'logs', 'refs', 'stash'));
+    if (!hasStashRef && !hasStashLog) {
+      return [];
+    }
+  }
+
   const res = await executor.exec(['stash', 'list', '--format=%gd%x1f%H%x1f%aI%x1f%gs'], {
     cwd: repoPath,
     allowNonZeroExit: true,
+    noOptionalLocks: true,
   });
   if (res.exitCode !== 0) {
     return [];
@@ -275,24 +443,26 @@ export async function hasHeadCommit(executor: GitExecutor, repoPath: string): Pr
   const res = await executor.exec(['rev-parse', '--verify', 'HEAD'], {
     cwd: repoPath,
     allowNonZeroExit: true,
+    noOptionalLocks: true,
   });
   return res.exitCode === 0;
 }
 
-export async function getCommitLog(
+export async function getCommitLogRaw(
   executor: GitExecutor,
   repoPath: string,
   filter: LogFilter,
-  branches: BranchInfo[],
-  stashes: StashEntry[],
-): Promise<{ commits: GitCommit[]; hasMore: boolean }> {
-  if (!(await hasHeadCommit(executor, repoPath))) {
-    return { commits: [], hasMore: false };
+  stashShas: readonly string[] = [],
+): Promise<{ rawStdout: string; pageSize: number }> {
+  const pageSize = filter.maxCount ?? 150;
+  const format = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%D%x1f%s%x1f%b%x00';
+  const args: string[] = ['log'];
+
+  if (hasCommitGraphSync(repoPath)) {
+    args.push('--topo-order');
   }
 
-  const pageSize = filter.maxCount ?? 300;
-  const format = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%D%x1f%s%x1f%b%x00';
-  const args: string[] = ['log', '--topo-order', `--max-count=${pageSize + 1}`, `--format=${format}`];
+  args.push(`--max-count=${pageSize + 1}`, `--format=${format}`);
 
   if (filter.skip && filter.skip > 0) {
     args.push(`--skip=${filter.skip}`);
@@ -317,8 +487,8 @@ export async function getCommitLog(
     if (!filter.hideRemotes) {
       args.push('--remotes');
     }
-    for (const s of stashes) {
-      args.push(s.sha);
+    for (const sha of stashShas) {
+      args.push(sha);
     }
   }
 
@@ -326,28 +496,80 @@ export async function getCommitLog(
     args.push('--', filter.filePath.trim());
   }
 
-  const stashShaSet = new Set(stashes.map((s) => s.sha));
-  const res = await executor.exec(args, { cwd: repoPath, allowNonZeroExit: true });
-  let parsed = res.exitCode === 0 ? parseGitLogOutput(res.stdout, branches, stashShaSet) : [];
+  const res = await executor.exec(args, {
+    cwd: repoPath,
+    allowNonZeroExit: true,
+    noOptionalLocks: true,
+  });
+  let rawStdout = res.exitCode === 0 ? res.stdout : '';
 
   // Fallback: if searching by hex commit SHA directly and --grep returned nothing
-  if (parsed.length === 0 && search && /^[0-9a-fA-F]{5,40}$/.test(search) && !filter.skip) {
+  if (!rawStdout.trim() && search && /^[0-9a-fA-F]{5,40}$/.test(search) && !filter.skip) {
     const verify = await executor.exec(['rev-parse', '--verify', `${search}^{commit}`], {
       cwd: repoPath,
       allowNonZeroExit: true,
+      noOptionalLocks: true,
     });
     if (verify.exitCode === 0) {
       const targetSha = verify.stdout.trim();
       const singleRes = await executor.exec(['show', '-s', `--format=${format}`, targetSha], {
         cwd: repoPath,
         allowNonZeroExit: true,
+        noOptionalLocks: true,
       });
       if (singleRes.exitCode === 0) {
-        parsed = parseGitLogOutput(singleRes.stdout, branches, stashShaSet);
+        rawStdout = singleRes.stdout;
       }
     }
   }
 
+  return { rawStdout, pageSize };
+}
+
+export function enrichCommitsWithBranches(
+  commits: GitCommit[],
+  branches: BranchInfo[],
+  stashShas: Set<string>,
+): GitCommit[] {
+  const branchMap = new Map<string, BranchInfo>();
+  for (const b of branches) {
+    branchMap.set(b.shortName, b);
+  }
+  return commits.map((commit) => ({
+    ...commit,
+    isStash: stashShas.has(commit.sha),
+    refs: commit.refs.map((ref) => {
+      if (ref.type === 'tag' || ref.type === 'stash') {
+        return ref;
+      }
+      const b = branchMap.get(ref.shortName);
+      if (!b) {
+        return ref;
+      }
+      return {
+        ...ref,
+        name: b.name,
+        type: b.isRemote ? 'remote' : 'head',
+        isCurrent: b.current || ref.isCurrent,
+        upstream: b.upstream,
+        ahead: b.ahead,
+        behind: b.behind,
+        remoteName: b.remoteName,
+      };
+    }),
+  }));
+}
+
+export async function getCommitLog(
+  executor: GitExecutor,
+  repoPath: string,
+  filter: LogFilter,
+  branches: BranchInfo[],
+  stashes: StashEntry[],
+): Promise<{ commits: GitCommit[]; hasMore: boolean }> {
+  const stashShas = stashes.map((s) => s.sha);
+  const { rawStdout, pageSize } = await getCommitLogRaw(executor, repoPath, filter, stashShas);
+  const parsed = rawStdout ? parseGitLogOutput(rawStdout, branches, new Set(stashShas)) : [];
   const hasMore = parsed.length > pageSize;
   const commits = hasMore ? parsed.slice(0, pageSize) : parsed;
   return { commits, hasMore };
@@ -437,6 +659,7 @@ export async function getWorkingTreeStatus(
 }> {
   const res = await executor.exec(['status', '--porcelain=v1', '-z', '-uall'], {
     cwd: repoPath,
+    noOptionalLocks: true,
   });
   return parsePorcelainStatusZ(res.stdout);
 }
@@ -453,18 +676,22 @@ function readTrimmedIfExists(filePath: string): string | undefined {
 }
 
 export async function resolveGitDir(executor: GitExecutor, repoPath: string): Promise<string> {
-  const res = await executor.exec(['rev-parse', '--git-dir'], { cwd: repoPath });
+  const syncDir = resolveGitDirSync(repoPath);
+  if (syncDir) {
+    return syncDir;
+  }
+  const res = await executor.exec(['rev-parse', '--git-dir'], {
+    cwd: repoPath,
+    noOptionalLocks: true,
+  });
   const rawDir = res.stdout.trim();
   return path.isAbsolute(rawDir) ? rawDir : path.resolve(repoPath, rawDir);
 }
 
-export async function getInProgressOperation(
-  executor: GitExecutor,
-  repoPath: string,
+export function getInProgressOperationFromGitDir(
+  gitDir: string,
   conflictedFiles: string[],
-): Promise<InProgressOperation> {
-  const gitDir = await resolveGitDir(executor, repoPath);
-
+): InProgressOperation {
   const rebaseMergeDir = path.join(gitDir, 'rebase-merge');
   const rebaseApplyDir = path.join(gitDir, 'rebase-apply');
 
@@ -514,6 +741,26 @@ export async function getInProgressOperation(
   };
 }
 
+export function getInProgressOperationSync(
+  repoPath: string,
+  conflictedFiles: string[] = [],
+): InProgressOperation {
+  const gitDir = resolveGitDirSync(repoPath);
+  if (!gitDir) {
+    return { type: null, conflictedFiles };
+  }
+  return getInProgressOperationFromGitDir(gitDir, conflictedFiles);
+}
+
+export async function getInProgressOperation(
+  executor: GitExecutor,
+  repoPath: string,
+  conflictedFiles: string[],
+): Promise<InProgressOperation> {
+  const gitDir = await resolveGitDir(executor, repoPath);
+  return getInProgressOperationFromGitDir(gitDir, conflictedFiles);
+}
+
 export function parseSubmoduleStatusLines(raw: string, repoPath: string): SubmoduleInfo[] {
   if (!raw.trim()) {
     return [];
@@ -559,6 +806,7 @@ export async function getSubmodules(executor: GitExecutor, repoPath: string): Pr
   const res = await executor.exec(['submodule', 'status'], {
     cwd: repoPath,
     allowNonZeroExit: true,
+    noOptionalLocks: true,
   });
   if (res.exitCode !== 0) {
     return [];
@@ -573,6 +821,7 @@ export async function getSubmodules(executor: GitExecutor, repoPath: string): Pr
       const st = await executor.exec(['status', '--porcelain'], {
         cwd: sub.fullPath,
         allowNonZeroExit: true,
+        noOptionalLocks: true,
       });
       if (st.exitCode === 0 && st.stdout.trim().length > 0) {
         sub.hasUncommittedChanges = true;
@@ -623,6 +872,7 @@ export async function getCommitDetails(
   executor: GitExecutor,
   repoPath: string,
   sha: string,
+  preloadedCommit?: GitCommit,
 ): Promise<CommitDetails> {
   if (sha === WORKING_TREE_SHA) {
     const wt = await getWorkingTreeStatus(executor, repoPath);
@@ -640,9 +890,32 @@ export async function getCommitDetails(
     };
   }
 
+  if (preloadedCommit && preloadedCommit.sha === sha && !preloadedCommit.isWorkingTree) {
+    const parents = preloadedCommit.parents;
+    const diffArgs =
+      parents.length === 0
+        ? ['diff-tree', '--root', '-r', '--no-commit-id', '--name-status', '-M', '-z', sha]
+        : ['diff-tree', '-m', '--first-parent', '-r', '--no-commit-id', '--name-status', '-M', '-z', sha];
+
+    const filesRes = await executor.exec(diffArgs, { cwd: repoPath, noOptionalLocks: true });
+    const files = parseDiffTreeZ(filesRes.stdout);
+
+    return {
+      sha: preloadedCommit.sha,
+      shortSha: preloadedCommit.shortSha,
+      parents,
+      authorName: preloadedCommit.authorName,
+      authorEmail: preloadedCommit.authorEmail,
+      authorDate: preloadedCommit.authorDate,
+      subject: preloadedCommit.subject,
+      body: preloadedCommit.body.trim(),
+      files,
+    };
+  }
+
   const metaRes = await executor.exec(
     ['show', '-s', '--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%b', sha],
-    { cwd: repoPath },
+    { cwd: repoPath, noOptionalLocks: true },
   );
   const [fullSha, shortSha, parentsRaw, authorName, authorEmail, authorDate, subject, body = ''] =
     metaRes.stdout.split(FIELD_SEP);
@@ -653,7 +926,7 @@ export async function getCommitDetails(
       ? ['diff-tree', '--root', '-r', '--no-commit-id', '--name-status', '-M', '-z', sha]
       : ['diff-tree', '-m', '--first-parent', '-r', '--no-commit-id', '--name-status', '-M', '-z', sha];
 
-  const filesRes = await executor.exec(diffArgs, { cwd: repoPath });
+  const filesRes = await executor.exec(diffArgs, { cwd: repoPath, noOptionalLocks: true });
   const files = parseDiffTreeZ(filesRes.stdout);
 
   return {

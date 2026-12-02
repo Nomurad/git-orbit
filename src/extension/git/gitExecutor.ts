@@ -14,6 +14,7 @@ export interface GitExecOptions {
   env?: NodeJS.ProcessEnv;
   allowNonZeroExit?: boolean;
   stdin?: string;
+  noOptionalLocks?: boolean;
 }
 
 export interface GitExecResult {
@@ -45,7 +46,8 @@ export class GitExecutor {
 
   async exec(args: string[], options: GitExecOptions): Promise<GitExecResult> {
     const bin = await this.resolveBinary();
-    const fullArgs = ['-c', 'core.quotepath=false', ...args];
+    const lockArgs = options.noOptionalLocks ? ['--no-optional-locks'] : [];
+    const fullArgs = [...lockArgs, '-c', 'core.quotepath=false', ...args];
     this.logger?.appendLine(`[${options.cwd}] $ git ${args.join(' ')}`);
 
     return new Promise<GitExecResult>((resolve, reject) => {

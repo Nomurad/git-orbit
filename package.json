@@ -106,7 +106,7 @@
         },
         "gitOrbit.log.pageSize": {
           "type": "number",
-          "default": 300,
+          "default": 150,
           "minimum": 50,
           "maximum": 2000,
           "description": "%config.log.pageSize%"

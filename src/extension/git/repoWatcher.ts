@@ -4,6 +4,18 @@ import * as vscode from 'vscode';
 import type { GitExecutor } from './gitExecutor';
 import { resolveGitDir } from './logParser';
 import { gitFetch } from './operations';
+import { resolveGitDirSync } from './repoScanner';
+
+const IGNORED_WATCH_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  'build',
+  '.venv',
+  'venv',
+  '__pycache__',
+]);
 
 export class RepoWatcher implements vscode.Disposable {
   private fsWatchers: fs.FSWatcher[] = [];
@@ -29,7 +41,7 @@ export class RepoWatcher implements vscode.Disposable {
     this.watchedRepoPath = repoPath;
 
     try {
-      const gitDir = await resolveGitDir(executorCompat(this.executor), repoPath);
+      const gitDir = resolveGitDirSync(repoPath) ?? (await resolveGitDir(this.executor, repoPath));
       this.tryWatchDir(gitDir);
       this.tryWatchDir(path.join(gitDir, 'refs'));
       this.tryWatchDir(path.join(gitDir, 'refs', 'heads'));
@@ -44,7 +56,8 @@ export class RepoWatcher implements vscode.Disposable {
     this.wsWatcher = vscode.workspace.createFileSystemWatcher(pattern);
     const triggerWt = (uri: vscode.Uri) => {
       const rel = path.relative(repoPath, uri.fsPath);
-      if (rel.startsWith('.git' + path.sep) || rel === '.git') {
+      const firstSegment = rel.split(/[\\/]/)[0];
+      if (!firstSegment || IGNORED_WATCH_DIRS.has(firstSegment)) {
         return;
       }
       this.scheduleRefresh();
@@ -79,7 +92,7 @@ export class RepoWatcher implements vscode.Disposable {
     }
     this.debounceTimer = setTimeout(() => {
       this.onRepoChanged();
-    }, 350);
+    }, 500);
   }
 
   private resetAutoFetchTimer(): void {
@@ -127,8 +140,4 @@ export class RepoWatcher implements vscode.Disposable {
     this.configSub?.dispose();
     this.clearWatchers();
   }
-}
-
-function executorCompat(executor: GitExecutor): GitExecutor {
-  return executor;
 }

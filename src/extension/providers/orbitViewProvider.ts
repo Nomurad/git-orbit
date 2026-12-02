@@ -1,13 +1,16 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { resolveLocale, t } from '../../shared/i18n';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../shared/protocol';
 import {
   WORKING_TREE_SHA,
+  type CommitDetails,
   type GitCommit,
   type LogFilter,
   type RepoInfo,
   type RepositoryState,
+  type SubmoduleInfo,
 } from '../../shared/types';
 import { GitCommandError, type GitExecutor } from '../git/gitExecutor';
 import {
@@ -19,12 +22,14 @@ import {
 import {
   getBranches,
   getCommitDetails,
-  getCommitLog,
-  getInProgressOperation,
+  getCommitLogRaw,
+  getInProgressOperationSync,
+  getRefs,
   getStashes,
   getSubmodules,
-  getTags,
   getWorkingTreeStatus,
+  parseGitLogOutput,
+  readStashShasSync,
 } from '../git/logParser';
 import {
   gitCheckout,
@@ -43,16 +48,20 @@ import {
   gitStashSave,
   gitSubmoduleAction,
 } from '../git/operations';
+import { readFastHeadSummary } from '../git/repoScanner';
 import { RepoWatcher } from '../git/repoWatcher';
 import { discoverWorkspaceRepos } from '../git/vscodeGitBridge';
 import { openCommitFileDiff, openConflictedFileInMergeEditor } from './gitContentProvider';
 import { RebasePanelManager } from './rebasePanelProvider';
 import { buildWebviewHtml } from './webviewHtml';
 
+const MAX_DETAILS_CACHE = 100;
+
 export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   public static readonly viewType = 'gitOrbit.panelView';
 
   private view?: vscode.WebviewView;
+  private webviewReady = false;
   private repos: RepoInfo[] = [];
   private activeRepoPath?: string;
   private filter: LogFilter = {};
@@ -60,6 +69,12 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
   private hasMoreCommits = false;
   private selectedSha?: string;
   private isMutating = false;
+
+  private refreshGeneration = 0;
+  private prewarmPromise?: Promise<void>;
+  private lastPrewarmCompletedAt = 0;
+  private readonly repoStateCache = new Map<string, RepositoryState>();
+  private readonly detailsCache = new Map<string, CommitDetails>();
 
   private readonly watcher: RepoWatcher;
   private readonly rebasePanelManager: RebasePanelManager;
@@ -88,6 +103,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     _token: vscode.CancellationToken,
   ): void {
     this.view = webviewView;
+    this.webviewReady = false;
     const locale = resolveLocale(vscode.env.language);
 
     webviewView.webview.options = {
@@ -103,8 +119,41 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
         this.view = undefined;
+        this.webviewReady = false;
       }
     });
+
+    // Warm state immediately in parallel while Webview JS boots
+    if (!this.prewarmPromise && Date.now() - this.lastPrewarmCompletedAt > 1500) {
+      void this.prewarm();
+    }
+  }
+
+  async prewarm(): Promise<void> {
+    if (this.prewarmPromise) {
+      return this.prewarmPromise;
+    }
+
+    const task = (async () => {
+      try {
+        this.repos = await discoverWorkspaceRepos(this.executor);
+        const activeRepo = await this.ensureActiveRepo();
+        if (!activeRepo) {
+          this.postIfReady({ type: 'noRepo' });
+          return;
+        }
+        await this.refreshState();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.outputChannel.appendLine(`[prewarm error] ${message}`);
+      } finally {
+        this.lastPrewarmCompletedAt = Date.now();
+        this.prewarmPromise = undefined;
+      }
+    })();
+
+    this.prewarmPromise = task;
+    return task;
   }
 
   private async ensureActiveRepo(): Promise<string | undefined> {
@@ -132,8 +181,8 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       this.selectedSha = undefined;
       this.filter = {};
     }
-    await this.lastRepoStore.saveLastRepo(resolved);
-    await this.watcher.watchRepository(resolved);
+    void this.lastRepoStore.saveLastRepo(resolved);
+    void this.watcher.watchRepository(resolved);
     return resolved;
   }
 
@@ -141,7 +190,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     this.repos = await discoverWorkspaceRepos(this.executor);
     const activeRepo = await this.ensureActiveRepo();
     if (!activeRepo) {
-      this.post({ type: 'noRepo' });
+      this.postIfReady({ type: 'noRepo' });
       return;
     }
 
@@ -166,45 +215,61 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     }
   }
 
+  private postIfReady(msg: ExtensionToWebviewMessage): void {
+    if (this.view && this.webviewReady) {
+      void this.view.webview.postMessage(msg);
+    }
+  }
+
   private getPageSize(): number {
-    return vscode.workspace.getConfiguration('gitOrbit').get<number>('log.pageSize', 300);
+    return vscode.workspace.getConfiguration('gitOrbit').get<number>('log.pageSize', 150);
+  }
+
+  private getDetailsCacheKey(repoPath: string, sha: string): string {
+    return `${repoPath}\x00${sha}`;
+  }
+
+  private cacheDetails(repoPath: string, details: CommitDetails): void {
+    if (details.isWorkingTree) {
+      return;
+    }
+    const key = this.getDetailsCacheKey(repoPath, details.sha);
+    if (this.detailsCache.size >= MAX_DETAILS_CACHE) {
+      const oldestKey = this.detailsCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.detailsCache.delete(oldestKey);
+      }
+    }
+    this.detailsCache.set(key, details);
+  }
+
+  private hasTextFilter(): boolean {
+    return Boolean(
+      this.filter.search?.trim() || this.filter.author?.trim() || this.filter.filePath?.trim(),
+    );
+  }
+
+  private isUnfiltered(): boolean {
+    return Boolean(
+      !this.hasTextFilter() &&
+        !this.filter.hideRemotes &&
+        (!this.filter.branches || this.filter.branches.length === 0),
+    );
   }
 
   async refreshState(loadMore = false): Promise<void> {
-    if (!this.view) {
-      return;
-    }
-
     if (this.repos.length === 0) {
       this.repos = await discoverWorkspaceRepos(this.executor);
     }
     const repoPath = await this.ensureActiveRepo();
     if (!repoPath) {
-      this.post({ type: 'noRepo' });
+      this.postIfReady({ type: 'noRepo' });
       return;
     }
 
+    const gen = ++this.refreshGeneration;
+
     try {
-      const [branches, tags, stashes, wtStatus, submodules] = await Promise.all([
-        getBranches(this.executor, repoPath),
-        getTags(this.executor, repoPath),
-        getStashes(this.executor, repoPath),
-        getWorkingTreeStatus(this.executor, repoPath),
-        getSubmodules(this.executor, repoPath),
-      ]);
-
-      const inProgress = await getInProgressOperation(this.executor, repoPath, wtStatus.conflictedFiles);
-      const currentBranchObj = branches.find((b) => b.current && !b.isRemote);
-
-      let headSha = currentBranchObj?.sha ?? null;
-      if (!headSha) {
-        const headRes = await this.executor.exec(['rev-parse', '--verify', 'HEAD'], {
-          cwd: repoPath,
-          allowNonZeroExit: true,
-        });
-        headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : null;
-      }
-
       const pageSize = this.getPageSize();
       const nonWorkingLoadedCount = this.loadedCommits.filter((c) => !c.isWorkingTree).length;
       const effectiveFilter: LogFilter = {
@@ -213,21 +278,142 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         skip: loadMore ? nonWorkingLoadedCount : 0,
       };
 
-      const logResult = await getCommitLog(this.executor, repoPath, effectiveFilter, branches, stashes);
-      this.hasMoreCommits = logResult.hasMore;
+      const stashShasSync =
+        !this.filter.branches || this.filter.branches.length === 0
+          ? readStashShasSync(repoPath)
+          : [];
 
-      const hasUncommitted =
-        wtStatus.summary.staged + wtStatus.summary.unstaged + wtStatus.summary.untracked > 0;
-      const isFiltered = Boolean(
-        this.filter.search?.trim() || this.filter.author?.trim() || this.filter.filePath?.trim(),
+      // Phase 1: Critical First Paint — run refs, commit log, and stashes in parallel
+      const [refs, rawLog, stashes] = await Promise.all([
+        getRefs(this.executor, repoPath),
+        getCommitLogRaw(this.executor, repoPath, effectiveFilter, stashShasSync),
+        getStashes(this.executor, repoPath),
+      ]);
+
+      if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+        return;
+      }
+
+      const { branches, tags } = refs;
+      const stashShaSet = new Set(stashes.map((s) => s.sha));
+      const parsed = rawLog.rawStdout
+        ? parseGitLogOutput(rawLog.rawStdout, branches, stashShaSet)
+        : [];
+      this.hasMoreCommits = parsed.length > rawLog.pageSize;
+      const pageCommits = this.hasMoreCommits ? parsed.slice(0, rawLog.pageSize) : parsed;
+
+      const currentBranchObj = branches.find((b) => b.current && !b.isRemote);
+      let headSha = currentBranchObj?.sha ?? null;
+      if (!headSha) {
+        headSha = readFastHeadSummary(repoPath).headSha;
+      }
+      if (!headSha) {
+        const headRes = await this.executor.exec(['rev-parse', '--verify', 'HEAD'], {
+          cwd: repoPath,
+          allowNonZeroExit: true,
+          noOptionalLocks: true,
+        });
+        if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+          return;
+        }
+        headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : null;
+      }
+
+      const cached = this.repoStateCache.get(repoPath);
+      const isTextFiltered = this.hasTextFilter();
+      const cachedWtRow = !loadMore && !isTextFiltered ? cached?.commits.find((c) => c.isWorkingTree) : undefined;
+
+      if (loadMore) {
+        this.loadedCommits = [...this.loadedCommits, ...pageCommits];
+      } else {
+        this.loadedCommits = cachedWtRow ? [cachedWtRow, ...pageCommits] : [...pageCommits];
+      }
+
+      this.repos = this.repos.map((r) =>
+        r.path === repoPath
+          ? { ...r, currentBranch: currentBranchObj?.shortName ?? null, headSha }
+          : r,
       );
 
-      let nextCommits: GitCommit[];
+      let workingTree = cached?.workingTree ?? { staged: 0, unstaged: 0, untracked: 0 };
+      let submodules: SubmoduleInfo[] = cached?.submodules ?? [];
+      let inProgress = getInProgressOperationSync(repoPath, cached?.inProgress.conflictedFiles ?? []);
+
+      const buildState = (): RepositoryState => ({
+        repos: this.repos,
+        activeRepoPath: repoPath,
+        currentBranch: currentBranchObj?.shortName ?? null,
+        headSha,
+        ahead: currentBranchObj?.ahead ?? 0,
+        behind: currentBranchObj?.behind ?? 0,
+        hasUpstream: Boolean(currentBranchObj?.upstream),
+        branches,
+        tags,
+        stashes,
+        submodules,
+        workingTree,
+        inProgress,
+        commits: this.loadedCommits,
+        hasMoreCommits: this.hasMoreCommits,
+        filter: this.filter,
+      });
+
+      const phase1State = buildState();
+      if (!loadMore && this.isUnfiltered()) {
+        this.repoStateCache.set(repoPath, phase1State);
+      }
+
+      this.postIfReady({ type: 'stateUpdate', state: phase1State });
+
+      // Eagerly fetch CommitDetails in parallel with Phase 2 so Right Pane loads without round-trip delay
+      const detailTargetSha =
+        this.selectedSha && this.loadedCommits.some((c) => c.sha === this.selectedSha)
+          ? this.selectedSha
+          : this.loadedCommits[0]?.sha;
+
+      if (detailTargetSha && detailTargetSha !== WORKING_TREE_SHA) {
+        const cacheKey = this.getDetailsCacheKey(repoPath, detailTargetSha);
+        const cachedDetails = this.detailsCache.get(cacheKey);
+        if (cachedDetails) {
+          this.postIfReady({ type: 'commitDetails', details: cachedDetails });
+        } else {
+          const preloaded = this.loadedCommits.find((c) => c.sha === detailTargetSha);
+          void getCommitDetails(this.executor, repoPath, detailTargetSha, preloaded)
+            .then((details) => {
+              this.cacheDetails(repoPath, details);
+              if (gen === this.refreshGeneration && this.activeRepoPath === repoPath) {
+                this.postIfReady({ type: 'commitDetails', details });
+              }
+            })
+            .catch(() => {
+              // ignore background detail fetch failure
+            });
+        }
+      }
+
       if (loadMore) {
-        nextCommits = [...this.loadedCommits, ...logResult.commits];
-      } else {
-        nextCommits = [...logResult.commits];
-        if (hasUncommitted && !isFiltered) {
+        return;
+      }
+
+      // Phase 2: Non-blocking Background Hydration (working tree status + submodules)
+      const hasGitmodules = fs.existsSync(path.join(repoPath, '.gitmodules'));
+      const wtPromise = getWorkingTreeStatus(this.executor, repoPath);
+      const subPromise = hasGitmodules
+        ? getSubmodules(this.executor, repoPath)
+        : Promise.resolve<SubmoduleInfo[]>([]);
+
+      const wtTask = wtPromise.then((wtStatus) => {
+        if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+          return;
+        }
+        workingTree = wtStatus.summary;
+        inProgress = getInProgressOperationSync(repoPath, wtStatus.conflictedFiles);
+
+        const hasUncommitted =
+          wtStatus.summary.staged + wtStatus.summary.unstaged + wtStatus.summary.untracked > 0;
+
+        const baseCommits = this.loadedCommits.filter((c) => !c.isWorkingTree);
+        if (hasUncommitted && !isTextFiltered) {
           const locale = resolveLocale(vscode.env.language);
           const msg = t(locale);
           const wtCommit: GitCommit = {
@@ -247,49 +433,56 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
             refs: [],
             isWorkingTree: true,
           };
-          nextCommits.unshift(wtCommit);
+          this.loadedCommits = [wtCommit, ...baseCommits];
+        } else {
+          this.loadedCommits = baseCommits;
         }
-      }
 
-      this.loadedCommits = nextCommits;
+        const updatedState = buildState();
+        if (this.isUnfiltered()) {
+          this.repoStateCache.set(repoPath, updatedState);
+        }
+        this.postIfReady({ type: 'stateUpdate', state: updatedState });
 
-      // Update active repo summary in cached repo list
-      this.repos = this.repos.map((r) =>
-        r.path === repoPath
-          ? { ...r, currentBranch: currentBranchObj?.shortName ?? null, headSha }
-          : r,
-      );
+        if (this.selectedSha === WORKING_TREE_SHA && hasUncommitted) {
+          this.postIfReady({
+            type: 'commitDetails',
+            details: {
+              sha: WORKING_TREE_SHA,
+              shortSha: 'WORKTREE',
+              parents: ['HEAD'],
+              authorName: 'Working Tree',
+              authorEmail: '',
+              authorDate: new Date().toISOString(),
+              subject: 'Uncommitted Changes',
+              body: '',
+              files: wtStatus.files,
+              isWorkingTree: true,
+            },
+          });
+        }
+      });
 
-      const state: RepositoryState = {
-        repos: this.repos,
-        activeRepoPath: repoPath,
-        currentBranch: currentBranchObj?.shortName ?? null,
-        headSha,
-        ahead: currentBranchObj?.ahead ?? 0,
-        behind: currentBranchObj?.behind ?? 0,
-        hasUpstream: Boolean(currentBranchObj?.upstream),
-        branches,
-        tags,
-        stashes,
-        submodules,
-        workingTree: wtStatus.summary,
-        inProgress,
-        commits: this.loadedCommits,
-        hasMoreCommits: this.hasMoreCommits,
-        filter: this.filter,
-      };
+      const subTask = hasGitmodules
+        ? subPromise.then(async (nextSubmodules) => {
+            await wtTask.catch(() => {});
+            if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+              return;
+            }
+            submodules = nextSubmodules;
+            const updatedState = buildState();
+            if (this.isUnfiltered()) {
+              this.repoStateCache.set(repoPath, updatedState);
+            }
+            this.postIfReady({ type: 'stateUpdate', state: updatedState });
+          })
+        : Promise.resolve();
 
-      this.post({ type: 'stateUpdate', state });
-
-      // Refresh selected commit details if still present
-      if (this.selectedSha && this.loadedCommits.some((c) => c.sha === this.selectedSha)) {
-        const details = await getCommitDetails(this.executor, repoPath, this.selectedSha);
-        this.post({ type: 'commitDetails', details });
-      }
+      await Promise.all([wtTask, subTask]);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.outputChannel.appendLine(`[refresh error] ${message}`);
-      this.post({ type: 'toast', level: 'error', message });
+      this.postIfReady({ type: 'toast', level: 'error', message });
     }
   }
 
@@ -318,7 +511,36 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     const dict = t(locale);
 
     switch (msg.type) {
-      case 'ready':
+      case 'ready': {
+        this.webviewReady = true;
+        if (this.activeRepoPath) {
+          const cached = this.repoStateCache.get(this.activeRepoPath);
+          if (cached) {
+            this.post({ type: 'stateUpdate', state: cached });
+            const firstSha =
+              (this.selectedSha && cached.commits.some((c) => c.sha === this.selectedSha)
+                ? this.selectedSha
+                : cached.commits[0]?.sha) ?? undefined;
+            if (firstSha && firstSha !== WORKING_TREE_SHA) {
+              const cachedDetails = this.detailsCache.get(
+                this.getDetailsCacheKey(this.activeRepoPath, firstSha),
+              );
+              if (cachedDetails) {
+                this.post({ type: 'commitDetails', details: cachedDetails });
+              }
+            }
+          }
+        }
+        if (this.prewarmPromise) {
+          await this.prewarmPromise;
+          return;
+        }
+        if (Date.now() - this.lastPrewarmCompletedAt > 1500) {
+          await this.refreshReposAndState();
+        }
+        return;
+      }
+
       case 'refresh':
         await this.refreshReposAndState();
         return;
@@ -333,8 +555,22 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         this.loadedCommits = [];
         this.selectedSha = undefined;
         this.filter = {};
-        await this.lastRepoStore.saveLastRepo(nextRepoPath);
-        await this.watcher.watchRepository(nextRepoPath);
+        void this.lastRepoStore.saveLastRepo(nextRepoPath);
+        void this.watcher.watchRepository(nextRepoPath);
+
+        const cached = this.repoStateCache.get(nextRepoPath);
+        if (cached) {
+          this.loadedCommits = cached.commits;
+          this.post({ type: 'stateUpdate', state: cached });
+          const firstSha = cached.commits[0]?.sha;
+          if (firstSha && firstSha !== WORKING_TREE_SHA) {
+            const cachedDetails = this.detailsCache.get(this.getDetailsCacheKey(nextRepoPath, firstSha));
+            if (cachedDetails) {
+              this.post({ type: 'commitDetails', details: cachedDetails });
+            }
+          }
+        }
+
         await this.refreshState();
         return;
       }
@@ -349,19 +585,32 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
         await this.refreshState(true);
         return;
 
-      case 'selectCommit':
+      case 'selectCommit': {
         if (!this.activeRepoPath) {
           return;
         }
+        const repoPath = this.activeRepoPath;
         this.selectedSha = msg.sha;
+        if (msg.sha !== WORKING_TREE_SHA) {
+          const cached = this.detailsCache.get(this.getDetailsCacheKey(repoPath, msg.sha));
+          if (cached) {
+            this.post({ type: 'commitDetails', details: cached });
+            return;
+          }
+        }
         try {
-          const details = await getCommitDetails(this.executor, this.activeRepoPath, msg.sha);
-          this.post({ type: 'commitDetails', details });
+          const preloaded = this.loadedCommits.find((c) => c.sha === msg.sha);
+          const details = await getCommitDetails(this.executor, repoPath, msg.sha, preloaded);
+          this.cacheDetails(repoPath, details);
+          if (this.activeRepoPath === repoPath && this.selectedSha === msg.sha) {
+            this.post({ type: 'commitDetails', details });
+          }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           this.post({ type: 'toast', level: 'error', message });
         }
         return;
+      }
 
       case 'openDiff':
         if (!this.activeRepoPath) {

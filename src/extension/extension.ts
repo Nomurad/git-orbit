@@ -15,7 +15,12 @@ export function activate(context: vscode.ExtensionContext): void {
     context.workspaceState,
   );
 
+  const prewarmTimer = setTimeout(() => {
+    void orbitProvider.prewarm();
+  }, 100);
+
   context.subscriptions.push(
+    { dispose: () => clearTimeout(prewarmTimer) },
     outputChannel,
     orbitProvider,
     vscode.workspace.registerTextDocumentContentProvider(GIT_ORBIT_SCHEME, contentProvider),
