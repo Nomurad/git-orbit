@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import {
+  orderCommitsForCompare,
+  resolveCtrlClickCompareAction,
+  type CommitComparePair,
+} from '../shared/commitCompare';
 import { normalizeFontSettings, type FontSettings } from '../shared/fontSettings';
 import { t } from '../shared/i18n';
 import { parsePersistedOrbitState, sanitizeLogFilter } from '../shared/orbitSessionState';
 import type { ExtensionToWebviewMessage, LocaleCode } from '../shared/protocol';
-import type { CommitDetails, RepositoryState } from '../shared/types';
+import type { CommitComparison, CommitDetails, RepositoryState } from '../shared/types';
 import { CommitDetailPane } from './components/CommitDetailPane';
 import { CommitGraphList } from './components/CommitGraphList';
 import { ConflictBanner } from './components/ConflictBanner';
@@ -36,6 +41,9 @@ const PanelApp: React.FC<{
   );
   const [commitDetails, setCommitDetails] = useState<CommitDetails | undefined>();
   const commitDetailsRef = useRef<CommitDetails | undefined>(undefined);
+  const [compareAnchorSha, setCompareAnchorSha] = useState<string | undefined>();
+  const [comparePair, setComparePair] = useState<CommitComparePair | undefined>();
+  const [commitComparison, setCommitComparison] = useState<CommitComparison | undefined>();
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | undefined>();
   const [toast, setToast] = useState<{ level: 'info' | 'error'; message: string } | undefined>();
@@ -69,6 +77,9 @@ const PanelApp: React.FC<{
       case 'commitDetails':
         commitDetailsRef.current = msg.details;
         setCommitDetails(msg.details);
+        break;
+      case 'commitComparison':
+        setCommitComparison(msg.comparison ?? undefined);
         break;
       case 'loading':
         setBusy(msg.busy);
@@ -104,6 +115,93 @@ const PanelApp: React.FC<{
       selectedSha,
     });
   }, [mode, repoState, selectedSha]);
+
+  const activeRepoPath = repoState?.activeRepoPath;
+  useEffect(() => {
+    setCompareAnchorSha(undefined);
+    setComparePair(undefined);
+    setCommitComparison(undefined);
+  }, [activeRepoPath]);
+
+  const handleSelectCommit = useCallback(
+    (sha: string) => {
+      setComparePair(undefined);
+      setCommitComparison(undefined);
+      setSelectedSha(sha);
+      postToExtension({ type: 'selectCommit', sha });
+    },
+    [],
+  );
+
+  const handleCompareCommits = useCallback(
+    (shaA: string, shaB: string) => {
+      const pair = orderCommitsForCompare(repoState?.commits ?? [], shaA, shaB);
+      setCompareAnchorSha(undefined);
+      setComparePair(pair);
+      postToExtension({ type: 'compareCommits', baseSha: pair.baseSha, targetSha: pair.targetSha });
+    },
+    [repoState?.commits],
+  );
+
+  const handleCtrlSelectCommit = useCallback(
+    (sha: string) => {
+      const action = resolveCtrlClickCompareAction({
+        clickedSha: sha,
+        selectedSha,
+        compareAnchorSha,
+        comparePair,
+        commits: repoState?.commits ?? [],
+      });
+      if (action.kind === 'compare') {
+        setCompareAnchorSha(undefined);
+        setComparePair(action.pair);
+        postToExtension({
+          type: 'compareCommits',
+          baseSha: action.pair.baseSha,
+          targetSha: action.pair.targetSha,
+        });
+      } else {
+        handleSelectCommit(action.sha);
+      }
+    },
+    [selectedSha, compareAnchorSha, comparePair, repoState?.commits, handleSelectCommit],
+  );
+
+  const handleSwapComparison = useCallback(() => {
+    if (!comparePair) {
+      return;
+    }
+    const swapped = { baseSha: comparePair.targetSha, targetSha: comparePair.baseSha };
+    setComparePair(swapped);
+    postToExtension({ type: 'compareCommits', baseSha: swapped.baseSha, targetSha: swapped.targetSha });
+  }, [comparePair]);
+
+  const handleClearComparison = useCallback(() => {
+    setCompareAnchorSha(undefined);
+    setComparePair(undefined);
+    setCommitComparison(undefined);
+    postToExtension({ type: 'clearComparison' });
+    if (selectedSha && commitDetailsRef.current?.sha !== selectedSha) {
+      postToExtension({ type: 'selectCommit', sha: selectedSha });
+    }
+  }, [selectedSha]);
+
+  useEffect(() => {
+    if (!compareAnchorSha && !comparePair) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (comparePair) {
+          handleClearComparison();
+        } else {
+          setCompareAnchorSha(undefined);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [compareAnchorSha, comparePair, handleClearComparison]);
 
   useEffect(() => {
     if (!toast) {
@@ -190,17 +288,30 @@ const PanelApp: React.FC<{
           locale={locale}
           fontSize={fontSettings.fontSize}
           selectedSha={selectedSha}
-          onSelectCommit={(sha) => {
-            setSelectedSha(sha);
-            postToExtension({ type: 'selectCommit', sha });
+          compareAnchorSha={compareAnchorSha}
+          comparePair={comparePair}
+          onSelectCommit={handleSelectCommit}
+          onCtrlSelectCommit={handleCtrlSelectCommit}
+          onSelectCompareAnchor={(sha) => {
+            setComparePair(undefined);
+            setCommitComparison(undefined);
+            setCompareAnchorSha(sha);
           }}
+          onCompareCommits={handleCompareCommits}
+          onClearCompareAnchor={() => setCompareAnchorSha(undefined)}
           onOpenContextMenu={(x, y, items) => setCtxMenu({ x, y, items })}
         />
 
         <div className="orbit-resizer" onMouseDown={startResizeRight} />
 
         <div className="orbit-pane-slot" style={{ width: rightWidth }}>
-          <CommitDetailPane details={commitDetails} locale={locale} />
+          <CommitDetailPane
+            details={commitDetails}
+            comparison={commitComparison}
+            locale={locale}
+            onSwapComparison={handleSwapComparison}
+            onClearComparison={handleClearComparison}
+          />
         </div>
       </div>
 

@@ -31,6 +31,7 @@ import {
 } from '../git/lastRepoStore';
 import {
   getBranches,
+  getCommitComparison,
   getCommitDetails,
   getCommitLogRaw,
   getInProgressOperationSync,
@@ -61,7 +62,11 @@ import {
 import { readFastHeadSummary } from '../git/repoScanner';
 import { RepoWatcher } from '../git/repoWatcher';
 import { discoverWorkspaceRepos } from '../git/vscodeGitBridge';
-import { openCommitFileDiff, openConflictedFileInMergeEditor } from './gitContentProvider';
+import {
+  openCommitComparisonFileDiff,
+  openCommitFileDiff,
+  openConflictedFileInMergeEditor,
+} from './gitContentProvider';
 import { RebasePanelManager } from './rebasePanelProvider';
 import { buildWebviewHtml, readFontSettings } from './webviewHtml';
 
@@ -77,6 +82,7 @@ interface OrbitSession {
   loadedCommits: GitCommit[];
   hasMoreCommits: boolean;
   selectedSha?: string;
+  comparePair?: { baseSha: string; targetSha: string };
   refreshGeneration: number;
   disposed: boolean;
 }
@@ -430,6 +436,7 @@ export class OrbitViewProvider
     if (previousRepo !== resolved) {
       session.loadedCommits = [];
       session.selectedSha = undefined;
+      session.comparePair = undefined;
       session.filter = {};
     }
     void this.lastRepoStore.saveLastRepo(resolved);
@@ -848,6 +855,37 @@ export class OrbitViewProvider
             },
           });
         }
+
+        const pair = session.comparePair;
+        if (
+          pair &&
+          (pair.baseSha === WORKING_TREE_SHA || pair.targetSha === WORKING_TREE_SHA)
+        ) {
+          const preloadedBase = session.loadedCommits.find((c) => c.sha === pair.baseSha);
+          const preloadedTarget = session.loadedCommits.find((c) => c.sha === pair.targetSha);
+          void getCommitComparison(
+            this.executor,
+            repoPath,
+            pair.baseSha,
+            pair.targetSha,
+            preloadedBase,
+            preloadedTarget,
+          )
+            .then((comparison) => {
+              if (
+                !session.disposed &&
+                gen === session.refreshGeneration &&
+                session.activeRepoPath === repoPath &&
+                session.comparePair?.baseSha === pair.baseSha &&
+                session.comparePair?.targetSha === pair.targetSha
+              ) {
+                this.postToSessionIfReady(session, { type: 'commitComparison', comparison });
+              }
+            })
+            .catch(() => {
+              // ignore background compare refresh failure
+            });
+        }
       });
 
       const subTask = shouldScanSubmodules
@@ -972,6 +1010,7 @@ export class OrbitViewProvider
         session.activeRepoPath = nextRepoPath;
         session.loadedCommits = [];
         session.selectedSha = undefined;
+        session.comparePair = undefined;
         session.filter = {};
         void this.lastRepoStore.saveLastRepo(nextRepoPath);
         this.updateEditorPanelTitle(session);
@@ -998,6 +1037,7 @@ export class OrbitViewProvider
         }
         const repoPath = session.activeRepoPath;
         session.selectedSha = msg.sha;
+        session.comparePair = undefined;
         if (msg.sha !== WORKING_TREE_SHA) {
           const cached = this.detailsCache.get(this.getDetailsCacheKey(repoPath, msg.sha));
           if (cached) {
@@ -1019,11 +1059,60 @@ export class OrbitViewProvider
         return;
       }
 
+      case 'compareCommits': {
+        if (!session.activeRepoPath) {
+          return;
+        }
+        const repoPath = session.activeRepoPath;
+        session.comparePair = { baseSha: msg.baseSha, targetSha: msg.targetSha };
+        try {
+          const preloadedBase = session.loadedCommits.find((c) => c.sha === msg.baseSha);
+          const preloadedTarget = session.loadedCommits.find((c) => c.sha === msg.targetSha);
+          const comparison = await getCommitComparison(
+            this.executor,
+            repoPath,
+            msg.baseSha,
+            msg.targetSha,
+            preloadedBase,
+            preloadedTarget,
+          );
+          if (
+            !session.disposed &&
+            session.activeRepoPath === repoPath &&
+            session.comparePair?.baseSha === msg.baseSha &&
+            session.comparePair?.targetSha === msg.targetSha
+          ) {
+            this.postToSession(session, { type: 'commitComparison', comparison });
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.postToSession(session, { type: 'toast', level: 'error', message });
+        }
+        return;
+      }
+
+      case 'clearComparison':
+        session.comparePair = undefined;
+        this.postToSession(session, { type: 'commitComparison', comparison: null });
+        return;
+
       case 'openDiff':
         if (!session.activeRepoPath) {
           return;
         }
         await openCommitFileDiff(this.executor, session.activeRepoPath, msg.sha, msg.file);
+        return;
+
+      case 'openCompareDiff':
+        if (!session.activeRepoPath) {
+          return;
+        }
+        await openCommitComparisonFileDiff(
+          session.activeRepoPath,
+          msg.baseSha,
+          msg.targetSha,
+          msg.file,
+        );
         return;
 
       case 'openConflictFile':

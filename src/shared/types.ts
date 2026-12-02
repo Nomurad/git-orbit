@@ -96,6 +96,21 @@ export interface CommitDetails {
   isWorkingTree?: boolean;
 }
 
+export interface CommitCompareSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  authorName: string;
+  authorDate: string;
+  isWorkingTree?: boolean;
+}
+
+export interface CommitComparison {
+  base: CommitCompareSummary;
+  target: CommitCompareSummary;
+  files: ChangedFile[];
+}
+
 export interface InProgressOperation {
   type: 'merge' | 'rebase' | 'cherry-pick' | null;
   currentStep?: number;

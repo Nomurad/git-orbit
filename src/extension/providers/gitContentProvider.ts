@@ -5,7 +5,11 @@ import { resolveLocale, t } from '../../shared/i18n';
 import { WORKING_TREE_SHA, type ChangedFile } from '../../shared/types';
 import type { GitExecutor } from '../git/gitExecutor';
 import { getVsCodeGitApi, tryBuildVsCodeGitUri } from '../git/vscodeGitBridge';
-import { parseGitOrbitQuery, planCommitFileDiff } from './diffUriPlanner';
+import {
+  parseGitOrbitQuery,
+  planCommitComparisonFileDiff,
+  planCommitFileDiff,
+} from './diffUriPlanner';
 
 export const GIT_ORBIT_SCHEME = 'git-orbit';
 const EMPTY_REV = '__EMPTY__';
@@ -68,6 +72,30 @@ export async function openCommitFileDiff(
 
   const plan = planCommitFileDiff(
     { sha, parentRev, file },
+    {
+      workingTreeUri: (filePath) => vscode.Uri.file(path.resolve(repoPath, filePath)),
+      revisionUri: (rev, filePath) =>
+        tryBuildVsCodeGitUri(repoPath, rev, filePath, gitApi) ??
+        buildGitOrbitUri(repoPath, rev, filePath),
+      emptyUri: (filePath) => buildGitOrbitUri(repoPath, EMPTY_REV, filePath),
+    },
+  );
+
+  await vscode.commands.executeCommand('vscode.diff', plan.leftUri, plan.rightUri, plan.title);
+}
+
+/**
+ * Opens a side-by-side VS Code diff editor comparing a file between `baseSha` and `targetSha`.
+ */
+export async function openCommitComparisonFileDiff(
+  repoPath: string,
+  baseSha: string,
+  targetSha: string,
+  file: ChangedFile,
+): Promise<void> {
+  const gitApi = await getVsCodeGitApi();
+  const plan = planCommitComparisonFileDiff(
+    { baseSha, targetSha, file },
     {
       workingTreeUri: (filePath) => vscode.Uri.file(path.resolve(repoPath, filePath)),
       revisionUri: (rev, filePath) =>

@@ -4,6 +4,8 @@ import {
   WORKING_TREE_SHA,
   type BranchInfo,
   type ChangedFile,
+  type CommitCompareSummary,
+  type CommitComparison,
   type CommitDetails,
   type FileChangeStatus,
   type GitCommit,
@@ -1010,4 +1012,81 @@ export async function getCommitDetails(
     body: body.trim(),
     files,
   };
+}
+
+async function resolveCommitCompareSummary(
+  executor: GitExecutor,
+  repoPath: string,
+  sha: string,
+  preloaded?: GitCommit,
+): Promise<CommitCompareSummary> {
+  if (sha === WORKING_TREE_SHA) {
+    return {
+      sha: WORKING_TREE_SHA,
+      shortSha: 'WORKTREE',
+      subject: 'Working Tree',
+      authorName: 'Working Tree',
+      authorDate: '',
+      isWorkingTree: true,
+    };
+  }
+
+  if (preloaded && preloaded.sha === sha && !preloaded.isWorkingTree) {
+    return {
+      sha: preloaded.sha,
+      shortSha: preloaded.shortSha,
+      subject: preloaded.subject,
+      authorName: preloaded.authorName,
+      authorDate: preloaded.authorDate,
+    };
+  }
+
+  const metaRes = await executor.exec(
+    ['show', '-s', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s', sha],
+    { cwd: repoPath, noOptionalLocks: true },
+  );
+  const [fullSha = sha, shortSha = sha.slice(0, 7), authorName = '', authorDate = '', subject = ''] =
+    metaRes.stdout.split(FIELD_SEP);
+
+  return {
+    sha: fullSha.trim(),
+    shortSha: shortSha.trim(),
+    subject: subject.trim(),
+    authorName,
+    authorDate,
+  };
+}
+
+/**
+ * Computes metadata summaries and file-level diff between `baseSha` and `targetSha`.
+ */
+export async function getCommitComparison(
+  executor: GitExecutor,
+  repoPath: string,
+  baseSha: string,
+  targetSha: string,
+  preloadedBase?: GitCommit,
+  preloadedTarget?: GitCommit,
+): Promise<CommitComparison> {
+  const diffPromise =
+    baseSha === targetSha
+      ? Promise.resolve<ChangedFile[]>([])
+      : (async () => {
+          const args =
+            targetSha === WORKING_TREE_SHA
+              ? ['diff', '--name-status', '-M', '-z', baseSha]
+              : baseSha === WORKING_TREE_SHA
+                ? ['diff', '-R', '--name-status', '-M', '-z', targetSha]
+                : ['diff', '--name-status', '-M', '-z', baseSha, targetSha];
+          const res = await executor.exec(args, { cwd: repoPath, noOptionalLocks: true });
+          return parseDiffTreeZ(res.stdout);
+        })();
+
+  const [base, target, files] = await Promise.all([
+    resolveCommitCompareSummary(executor, repoPath, baseSha, preloadedBase),
+    resolveCommitCompareSummary(executor, repoPath, targetSha, preloadedTarget),
+    diffPromise,
+  ]);
+
+  return { base, target, files };
 }

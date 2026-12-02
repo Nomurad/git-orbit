@@ -950,6 +950,67 @@ textarea {
   color: var(--vscode-list-activeSelectionForeground);
 }
 
+.orbit-commit-row.compare-base,
+.orbit-commit-row.compare-anchor {
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: inset 2px 0 0 #38bdf8;
+}
+
+.orbit-commit-row.compare-target {
+  background: rgba(52, 211, 153, 0.14);
+  box-shadow: inset 2px 0 0 #34d399;
+}
+
+.orbit-compare-pending-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 0.846rem;
+  background: rgba(56, 189, 248, 0.14);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--vscode-foreground);
+  flex-shrink: 0;
+}
+
+.orbit-compare-banner-close {
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.orbit-compare-banner-close:hover {
+  opacity: 1;
+}
+
+.orbit-compare-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 0.769rem;
+  font-weight: 700;
+  line-height: 1.35;
+  flex-shrink: 0;
+  font-style: normal;
+}
+
+.orbit-compare-badge.base,
+.orbit-compare-badge.anchor {
+  background: rgba(56, 189, 248, 0.22);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.orbit-compare-badge.target {
+  background: rgba(52, 211, 153, 0.22);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
 .orbit-commit-row.working-tree {
   font-style: italic;
 }
@@ -1205,6 +1266,46 @@ textarea {
   font-size: 0.885rem;
   margin-top: 4px;
   overflow-wrap: anywhere;
+}
+
+.orbit-compare-title {
+  font-weight: 700;
+  font-size: 0.923rem;
+}
+
+.orbit-compare-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.orbit-compare-endpoints {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.orbit-compare-endpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.885rem;
+}
+
+.orbit-compare-sha {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.846rem;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.orbit-compare-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .orbit-files-header {

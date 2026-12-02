@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GitExecutor } from '../src/extension/git/gitExecutor';
 import {
   getBranches,
+  getCommitComparison,
   getCommitDetails,
   getCommitLog,
   getRefs,
@@ -480,5 +481,48 @@ describe('logParser & operations real Git integration', () => {
       'sync',
       '--recursive',
     ]);
+  });
+
+  it('computes commit comparison diffs between two commits and against Working Tree', async () => {
+    const repo = makeTempRepo();
+    const executor = new GitExecutor();
+
+    await executor.exec(['init', '-b', 'main'], { cwd: repo });
+    await executor.exec(['config', 'user.name', 'Orbit Tester'], { cwd: repo });
+    await executor.exec(['config', 'user.email', 'orbit@example.com'], { cwd: repo });
+
+    fs.writeFileSync(path.join(repo, 'keep.txt'), 'v1\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'rename-me.txt'), 'line1\nline2\nline3\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'delete-me.txt'), 'bye\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: repo });
+    await executor.exec(['commit', '-m', 'Commit one'], { cwd: repo });
+    const sha1 = (await executor.exec(['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
+
+    fs.writeFileSync(path.join(repo, 'keep.txt'), 'v2\n', 'utf8');
+    fs.renameSync(path.join(repo, 'rename-me.txt'), path.join(repo, 'renamed.txt'));
+    fs.unlinkSync(path.join(repo, 'delete-me.txt'));
+    fs.writeFileSync(path.join(repo, 'added.txt'), 'new\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: repo });
+    await executor.exec(['commit', '-m', 'Commit two'], { cwd: repo });
+    const sha2 = (await executor.exec(['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
+
+    const cmpCommits = await getCommitComparison(executor, repo, sha1, sha2);
+    expect(cmpCommits.base.subject).toBe('Commit one');
+    expect(cmpCommits.target.subject).toBe('Commit two');
+    expect(cmpCommits.files).toEqual(
+      expect.arrayContaining([
+        { path: 'keep.txt', status: 'M' },
+        { path: 'added.txt', status: 'A' },
+        { path: 'delete-me.txt', status: 'D' },
+        { path: 'renamed.txt', oldPath: 'rename-me.txt', status: 'R' },
+      ]),
+    );
+
+    // Modify keep.txt in Working Tree and compare sha1 vs WORKING_TREE_SHA
+    fs.writeFileSync(path.join(repo, 'keep.txt'), 'v3-wt\n', 'utf8');
+    const cmpWt = await getCommitComparison(executor, repo, sha1, WORKING_TREE_SHA);
+    expect(cmpWt.target.isWorkingTree).toBe(true);
+    expect(cmpWt.files.find((f) => f.path === 'keep.txt')?.status).toBe('M');
+    expect(cmpWt.files.find((f) => f.path === 'added.txt')?.status).toBe('A');
   });
 });

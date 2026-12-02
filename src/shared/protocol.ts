@@ -1,6 +1,7 @@
 import type { FontSettings } from './fontSettings';
 import type {
   ChangedFile,
+  CommitComparison,
   CommitDetails,
   LogFilter,
   RebaseTodoItem,
@@ -17,7 +18,10 @@ export type WebviewToExtensionMessage =
   | { type: 'setFilter'; filter: LogFilter }
   | { type: 'loadMoreCommits' }
   | { type: 'selectCommit'; sha: string }
+  | { type: 'compareCommits'; baseSha: string; targetSha: string }
+  | { type: 'clearComparison' }
   | { type: 'openDiff'; sha: string; file: ChangedFile }
+  | { type: 'openCompareDiff'; baseSha: string; targetSha: string; file: ChangedFile }
   | { type: 'openConflictFile'; filePath: string }
   | { type: 'fetch'; prune?: boolean; remote?: string }
   | { type: 'pull'; rebase?: boolean }
@@ -46,6 +50,7 @@ export type ExtensionToWebviewMessage =
   | { type: 'fontSettings'; settings: FontSettings }
   | { type: 'stateUpdate'; state: RepositoryState; appendCommits?: boolean }
   | { type: 'commitDetails'; details: CommitDetails }
+  | { type: 'commitComparison'; comparison: CommitComparison | null }
   | { type: 'loading'; busy: boolean; label?: string }
   | { type: 'toast'; level: 'info' | 'error'; message: string }
   | { type: 'noRepo' }

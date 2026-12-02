@@ -181,3 +181,46 @@ export function planCommitFileDiff<TUri>(
     title: `${fileName} (${parentRev.slice(0, 7)} ↔ ${shortSha})`,
   };
 }
+
+/**
+ * Plans the left/right URIs and editor title for opening a file diff between two selected commits.
+ */
+export function planCommitComparisonFileDiff<TUri>(
+  params: {
+    baseSha: string;
+    targetSha: string;
+    file: ChangedFile;
+  },
+  builders: DiffUriBuilders<TUri>,
+): CommitFileDiffPlan<TUri> {
+  const { baseSha, targetSha, file } = params;
+  const fileName = path.posix.basename(file.path.replace(/\\/g, '/'));
+  const formatLabel = (sha: string) => (sha === WORKING_TREE_SHA ? 'Working Tree' : sha.slice(0, 7));
+  const leftLabel = formatLabel(baseSha);
+  const rightLabel = formatLabel(targetSha);
+
+  const sideUri = (sha: string, filePath: string): TUri =>
+    sha === WORKING_TREE_SHA ? builders.workingTreeUri(filePath) : builders.revisionUri(sha, filePath);
+
+  if (file.status === 'A' || file.status === '?') {
+    return {
+      leftUri: builders.emptyUri(file.path),
+      rightUri: sideUri(targetSha, file.path),
+      title: `${fileName} (${leftLabel} ↔ ${rightLabel} · Added)`,
+    };
+  }
+
+  if (file.status === 'D') {
+    return {
+      leftUri: sideUri(baseSha, file.oldPath ?? file.path),
+      rightUri: builders.emptyUri(file.path),
+      title: `${fileName} (${leftLabel} ↔ ${rightLabel} · Deleted)`,
+    };
+  }
+
+  return {
+    leftUri: sideUri(baseSha, file.oldPath ?? file.path),
+    rightUri: sideUri(targetSha, file.path),
+    title: `${fileName} (${leftLabel} ↔ ${rightLabel})`,
+  };
+}

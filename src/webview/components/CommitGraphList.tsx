@@ -1,9 +1,10 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { CommitComparePair } from '../../shared/commitCompare';
 import { computeRowHeight, DEFAULT_FONT_SIZE } from '../../shared/fontSettings';
 import { t } from '../../shared/i18n';
 import type { LocaleCode } from '../../shared/protocol';
-import type { GitCommit, RepositoryState } from '../../shared/types';
+import { WORKING_TREE_SHA, type GitCommit, type RepositoryState } from '../../shared/types';
 import {
   computeOrbitLayout,
   GRAPH_PADDING_X,
@@ -20,8 +21,18 @@ interface CommitGraphListProps {
   locale: LocaleCode;
   fontSize?: number;
   selectedSha?: string;
+  compareAnchorSha?: string;
+  comparePair?: CommitComparePair;
   onSelectCommit: (sha: string) => void;
+  onCtrlSelectCommit: (sha: string) => void;
+  onSelectCompareAnchor: (sha: string) => void;
+  onCompareCommits: (shaA: string, shaB: string) => void;
+  onClearCompareAnchor: () => void;
   onOpenContextMenu: (x: number, y: number, items: ContextMenuItem[]) => void;
+}
+
+function formatCompareShaLabel(sha: string): string {
+  return sha === WORKING_TREE_SHA ? 'WORKTREE' : sha.slice(0, 7);
 }
 
 function formatShortDate(iso: string): string {
@@ -56,7 +67,13 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
   locale,
   fontSize = DEFAULT_FONT_SIZE,
   selectedSha,
+  compareAnchorSha,
+  comparePair,
   onSelectCommit,
+  onCtrlSelectCommit,
+  onSelectCompareAnchor,
+  onCompareCommits,
+  onClearCompareAnchor,
   onOpenContextMenu,
 }) => {
   const dict = t(locale);
@@ -150,7 +167,26 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
 
   const openCommitContextMenu = (e: React.MouseEvent, commit: GitCommit) => {
     e.preventDefault();
-    onSelectCommit(commit.sha);
+    const prevSelectedSha = selectedSha;
+    if (!comparePair) {
+      onSelectCommit(commit.sha);
+    }
+
+    const compareTargetSha =
+      compareAnchorSha ??
+      (comparePair && comparePair.baseSha !== commit.sha ? comparePair.baseSha : prevSelectedSha);
+
+    const compareItems: ContextMenuItem[] = [];
+    if (compareTargetSha && compareTargetSha !== commit.sha) {
+      compareItems.push({
+        label: dict.ctxCompareWith(formatCompareShaLabel(compareTargetSha)),
+        onClick: () => onCompareCommits(compareTargetSha, commit.sha),
+      });
+    }
+    compareItems.push({
+      label: dict.ctxSelectForCompare,
+      onClick: () => onSelectCompareAnchor(commit.sha),
+    });
 
     if (commit.isWorkingTree) {
       onOpenContextMenu(e.clientX, e.clientY, [
@@ -162,6 +198,8 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
           label: dict.ctxStashSaveUntracked,
           onClick: () => postToExtension({ type: 'stashSave', includeUntracked: true }),
         },
+        { separator: true },
+        ...compareItems,
       ]);
       return;
     }
@@ -197,6 +235,8 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
         label: dict.ctxInteractiveRebaseHere,
         onClick: () => postToExtension({ type: 'openInteractiveRebase', baseSha: commit.sha }),
       },
+      { separator: true },
+      ...compareItems,
       { separator: true },
       {
         label: `${dict.copySha} (${commit.shortSha})`,
@@ -270,6 +310,20 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
         )}
       </div>
 
+      {compareAnchorSha && !comparePair && (
+        <div className="orbit-compare-pending-banner">
+          <span>{dict.comparePendingBanner(formatCompareShaLabel(compareAnchorSha))}</span>
+          <button
+            type="button"
+            className="orbit-compare-banner-close"
+            onClick={onClearCompareAnchor}
+            title={dict.compareClose}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Column Header with Resizable Graph Column & Lane Pan Controls */}
       <div className="orbit-table-header">
         <div
@@ -335,7 +389,10 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
             const cx = laneToX(rowLayout.nodeLane);
             const cy = rowHeight / 2;
             const nodeColor = ORBIT_COLORS[rowLayout.nodeColorIndex % ORBIT_COLORS.length];
-            const isSelected = selectedSha === commit.sha;
+            const isCompareBase = comparePair?.baseSha === commit.sha;
+            const isCompareTarget = comparePair?.targetSha === commit.sha;
+            const isCompareAnchor = !comparePair && compareAnchorSha === commit.sha;
+            const isSelected = !comparePair && selectedSha === commit.sha;
             const nodeOffRight = cx > clampedPanX + effectiveGraphWidth - 4;
             const nodeOffLeft = cx < clampedPanX + 4;
 
@@ -346,7 +403,7 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
             return (
               <div
                 key={commit.sha}
-                className={`orbit-commit-row ${isSelected ? 'selected' : ''} ${commit.isWorkingTree ? 'working-tree' : ''}`}
+                className={`orbit-commit-row ${isSelected ? 'selected' : ''} ${isCompareBase ? 'compare-base' : ''} ${isCompareTarget ? 'compare-target' : ''} ${isCompareAnchor ? 'compare-anchor' : ''} ${commit.isWorkingTree ? 'working-tree' : ''}`}
                 style={{
                   position: 'absolute',
                   top: 0,
@@ -355,7 +412,13 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
                   height: `${rowHeight}px`,
                   transform: `translateY(${virtualRow.start}px)`,
                 }}
-                onClick={() => onSelectCommit(commit.sha)}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey) {
+                    onCtrlSelectCommit(commit.sha);
+                  } else {
+                    onSelectCommit(commit.sha);
+                  }
+                }}
                 onContextMenu={(e) => openCommitContextMenu(e, commit)}
               >
                 {/* Capped & Pannable SVG Orbit Rails & Node */}
@@ -435,6 +498,15 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
 
                 {/* Ref Pills + Commit Subject */}
                 <div className="orbit-commit-main">
+                  {isCompareBase && (
+                    <span className="orbit-compare-badge base">{dict.compareBaseLabel}</span>
+                  )}
+                  {isCompareTarget && (
+                    <span className="orbit-compare-badge target">{dict.compareTargetLabel}</span>
+                  )}
+                  {isCompareAnchor && (
+                    <span className="orbit-compare-badge anchor">{dict.compareBaseLabel}</span>
+                  )}
                   {visibleRefs.map((ref) => (
                     <span
                       key={ref.name}

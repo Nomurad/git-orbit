@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isSameRepoPath,
   parseGitOrbitQuery,
+  planCommitComparisonFileDiff,
   planCommitFileDiff,
   resolveVsCodeGitUri,
   splitRelativePathSegments,
@@ -307,5 +308,77 @@ describe('parseGitOrbitQuery', () => {
     expect(parseGitOrbitQuery('repo=e%3A%2Frepo&rev=HEAD')).toBeUndefined();
     expect(parseGitOrbitQuery('repo=&rev=HEAD&path=a.ts')).toBeUndefined();
     expect(parseGitOrbitQuery('')).toBeUndefined();
+  });
+});
+
+describe('planCommitComparisonFileDiff', () => {
+  const builders = {
+    workingTreeUri: (filePath: string) => `file:${filePath}`,
+    revisionUri: (rev: string, filePath: string) => `git:${rev}:${filePath}`,
+    emptyUri: (filePath: string) => `git-orbit:__EMPTY__:${filePath}`,
+  };
+
+  it('plans modified and renamed diffs between two commits', () => {
+    expect(
+      planCommitComparisonFileDiff(
+        {
+          baseSha: '1111111aaaaaaa',
+          targetSha: '2222222bbbbbbb',
+          file: { path: 'src/app.ts', status: 'M' },
+        },
+        builders,
+      ),
+    ).toEqual({
+      leftUri: 'git:1111111aaaaaaa:src/app.ts',
+      rightUri: 'git:2222222bbbbbbb:src/app.ts',
+      title: 'app.ts (1111111 ↔ 2222222)',
+    });
+
+    expect(
+      planCommitComparisonFileDiff(
+        {
+          baseSha: '1111111aaaaaaa',
+          targetSha: '2222222bbbbbbb',
+          file: { path: 'src/new.ts', oldPath: 'src/old.ts', status: 'R' },
+        },
+        builders,
+      ),
+    ).toEqual({
+      leftUri: 'git:1111111aaaaaaa:src/old.ts',
+      rightUri: 'git:2222222bbbbbbb:src/new.ts',
+      title: 'new.ts (1111111 ↔ 2222222)',
+    });
+  });
+
+  it('plans added, deleted, and WORKING_TREE_SHA diffs on either side', () => {
+    expect(
+      planCommitComparisonFileDiff(
+        {
+          baseSha: '1111111aaaaaaa',
+          targetSha: WORKING_TREE_SHA,
+          file: { path: 'src/added.ts', status: 'A' },
+        },
+        builders,
+      ),
+    ).toEqual({
+      leftUri: 'git-orbit:__EMPTY__:src/added.ts',
+      rightUri: 'file:src/added.ts',
+      title: 'added.ts (1111111 ↔ Working Tree · Added)',
+    });
+
+    expect(
+      planCommitComparisonFileDiff(
+        {
+          baseSha: WORKING_TREE_SHA,
+          targetSha: '2222222bbbbbbb',
+          file: { path: 'src/removed.ts', status: 'D' },
+        },
+        builders,
+      ),
+    ).toEqual({
+      leftUri: 'file:src/removed.ts',
+      rightUri: 'git-orbit:__EMPTY__:src/removed.ts',
+      title: 'removed.ts (Working Tree ↔ 2222222 · Deleted)',
+    });
   });
 });
