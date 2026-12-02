@@ -404,4 +404,50 @@ describe('logParser & operations real Git integration', () => {
     expect(afterPruneSubjects).toContain('Base commit');
     expect(afterPruneSubjects).not.toContain('Remote main commit');
   });
+
+  it('returns commits reachable from multiple selected branches while excluding unselected branches', async () => {
+    const repo = makeTempRepo();
+    const executor = new GitExecutor();
+
+    await executor.exec(['init', '-b', 'branch-a'], { cwd: repo });
+    await executor.exec(['config', 'user.name', 'Orbit Tester'], { cwd: repo });
+    await executor.exec(['config', 'user.email', 'orbit@example.com'], { cwd: repo });
+
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: repo });
+    await executor.exec(['commit', '-m', 'Shared base commit'], { cwd: repo });
+    const baseSha = (await executor.exec(['rev-parse', 'HEAD'], { cwd: repo })).stdout.trim();
+
+    // branch-a commit
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: repo });
+    await executor.exec(['commit', '-m', 'Commit on branch A'], { cwd: repo });
+
+    // branch-b commit from base
+    await executor.exec(['checkout', '-b', 'branch-b', baseSha], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'b\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: repo });
+    await executor.exec(['commit', '-m', 'Commit on branch B'], { cwd: repo });
+
+    // branch-c commit from base (unselected)
+    await executor.exec(['checkout', '-b', 'branch-c', baseSha], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'c.txt'), 'c\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: repo });
+    await executor.exec(['commit', '-m', 'Commit on branch C'], { cwd: repo });
+
+    const branches = await getBranches(executor, repo);
+    const multiLog = await getCommitLog(
+      executor,
+      repo,
+      { branches: ['branch-a', 'branch-b'], maxCount: 20 },
+      branches,
+      [],
+    );
+
+    const subjects = multiLog.commits.map((c) => c.subject);
+    expect(subjects).toContain('Commit on branch A');
+    expect(subjects).toContain('Commit on branch B');
+    expect(subjects).toContain('Shared base commit');
+    expect(subjects).not.toContain('Commit on branch C');
+  });
 });

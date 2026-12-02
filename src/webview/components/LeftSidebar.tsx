@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { compileBranchMatcher, type BranchFilterMode } from '../../shared/branchMatcher';
+import { selectBranchRange, toggleBranchSelection } from '../../shared/branchSelection';
 import { t } from '../../shared/i18n';
 import type { LocaleCode } from '../../shared/protocol';
 import type { BranchInfo, RepositoryState, SubmoduleInfo } from '../../shared/types';
@@ -58,14 +59,102 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
     [state.tags, matcher],
   );
 
-  const selectedBranches = state.filter.branches ?? [];
+  const propSelectedBranches = state.filter.branches ?? [];
+  const [optimisticBranches, setOptimisticBranches] = useState<string[] | undefined>(undefined);
+  const selectedBranches = optimisticBranches ?? propSelectedBranches;
+  const lastAnchorRef = useRef<string | undefined>(undefined);
 
-  const selectBranchFilter = (branchRef?: string) => {
-    if (!branchRef) {
-      postToExtension({ type: 'setFilter', filter: { ...state.filter, branches: undefined } });
+  useEffect(() => {
+    setOptimisticBranches(undefined);
+    lastAnchorRef.current = undefined;
+  }, [state.activeRepoPath]);
+
+  useEffect(() => {
+    if (!optimisticBranches) {
       return;
     }
-    postToExtension({ type: 'setFilter', filter: { ...state.filter, branches: [branchRef] } });
+    if (propSelectedBranches.join('\x00') === optimisticBranches.join('\x00')) {
+      setOptimisticBranches(undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setOptimisticBranches(undefined);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [propSelectedBranches, optimisticBranches]);
+
+  const applyBranchSelection = (next: string[]) => {
+    const deduped = Array.from(new Set(next));
+    setOptimisticBranches(deduped);
+    postToExtension({
+      type: 'setFilter',
+      filter: {
+        ...state.filter,
+        branches: deduped.length > 0 ? deduped : undefined,
+      },
+    });
+  };
+
+  const handleRowClick = (e: React.MouseEvent, ref: string) => {
+    if (e.shiftKey) {
+      applyBranchSelection(
+        selectBranchRange(
+          selectedBranches,
+          visibleSelectableRefs,
+          lastAnchorRef.current,
+          ref,
+          e.ctrlKey || e.metaKey,
+        ),
+      );
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      lastAnchorRef.current = ref;
+      applyBranchSelection(toggleBranchSelection(selectedBranches, ref));
+      return;
+    }
+    lastAnchorRef.current = ref;
+    applyBranchSelection([ref]);
+  };
+
+  const handleCheckboxClick = (e: React.MouseEvent, ref: string) => {
+    e.stopPropagation();
+    if (e.shiftKey) {
+      applyBranchSelection(
+        selectBranchRange(selectedBranches, visibleSelectableRefs, lastAnchorRef.current, ref, true),
+      );
+      return;
+    }
+    lastAnchorRef.current = ref;
+    applyBranchSelection(toggleBranchSelection(selectedBranches, ref));
+  };
+
+  const handleRowKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, ref: string) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        lastAnchorRef.current = ref;
+        applyBranchSelection(toggleBranchSelection(selectedBranches, ref));
+      } else if (e.shiftKey) {
+        applyBranchSelection(
+          selectBranchRange(
+            selectedBranches,
+            visibleSelectableRefs,
+            lastAnchorRef.current,
+            ref,
+            false,
+          ),
+        );
+      } else {
+        lastAnchorRef.current = ref;
+        applyBranchSelection([ref]);
+      }
+    }
+  };
+
+  const handleClearSelection = () => {
+    lastAnchorRef.current = undefined;
+    applyBranchSelection([]);
   };
 
   const openBranchMenu = (e: React.MouseEvent, b: BranchInfo) => {
@@ -192,6 +281,40 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
   const isRemoteOpen = matcher.isActive ? remoteBranches.length > 0 && !collapsed.remote : !collapsed.remote;
   const isTagsOpen = matcher.isActive ? filteredTags.length > 0 && !collapsed.tags : !collapsed.tags;
 
+  const visibleSelectableRefs = useMemo(() => {
+    const refs: string[] = [];
+    if (isLocalOpen) {
+      for (const b of localBranches) {
+        refs.push(b.shortName);
+      }
+    }
+    if (isRemoteOpen) {
+      for (const b of remoteBranches) {
+        refs.push(b.shortName);
+      }
+    }
+    if (isTagsOpen) {
+      for (const tag of filteredTags) {
+        refs.push(tag.name);
+      }
+    }
+    return refs;
+  }, [isLocalOpen, isRemoteOpen, isTagsOpen, localBranches, remoteBranches, filteredTags]);
+
+  const matchingRefs = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of localBranches) {
+      set.add(b.shortName);
+    }
+    for (const b of remoteBranches) {
+      set.add(b.shortName);
+    }
+    for (const tag of filteredTags) {
+      set.add(tag.name);
+    }
+    return Array.from(set);
+  }, [localBranches, remoteBranches, filteredTags]);
+
   const totalMatches = localBranches.length + remoteBranches.length + filteredTags.length;
 
   return (
@@ -242,14 +365,56 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
           </button>
         </div>
         {matcher.error && <div className="orbit-branch-filter-error">{matcher.error}</div>}
+        {matcher.isActive && !matcher.error && matchingRefs.length > 0 && (
+          <div className="orbit-branch-filter-actions">
+            <button
+              type="button"
+              className="orbit-branch-match-btn"
+              onClick={() => applyBranchSelection(matchingRefs)}
+            >
+              {dict.selectMatchingBranches(matchingRefs.length)}
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Selected Branches Summary Bar */}
+      {selectedBranches.length > 0 && (
+        <div className="orbit-branch-selection-bar">
+          <div className="orbit-branch-selection-header">
+            <span>{dict.selectedBranchesCount(selectedBranches.length)}</span>
+            <button
+              type="button"
+              className="orbit-branch-selection-clear"
+              onClick={handleClearSelection}
+            >
+              {dict.clearFilters}
+            </button>
+          </div>
+          <div className="orbit-selected-branch-chips">
+            {selectedBranches.map((ref) => (
+              <span key={ref} className="orbit-selected-chip" title={ref}>
+                <span className="orbit-selected-chip-label">{ref}</span>
+                <button
+                  type="button"
+                  className="orbit-selected-chip-remove"
+                  onClick={() => applyBranchSelection(toggleBranchSelection(selectedBranches, ref))}
+                  aria-label={`Remove ${ref}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Tree Content */}
       <div className="orbit-left-scroll">
         <button
           type="button"
           className={`orbit-tree-item all-branches ${selectedBranches.length === 0 ? 'selected' : ''}`}
-          onClick={() => selectBranchFilter(undefined)}
+          onClick={handleClearSelection}
         >
           <span>◎ {dict.allBranches}</span>
         </button>
@@ -267,32 +432,51 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
             </span>
           </div>
           {isLocalOpen &&
-            localBranches.map((b) => (
-              <button
-                key={b.name}
-                type="button"
-                className={`orbit-tree-item ${selectedBranches.includes(b.shortName) ? 'selected' : ''}`}
-                onClick={() => selectBranchFilter(b.shortName)}
-                onDoubleClick={() => !b.current && postToExtension({ type: 'checkout', target: b.name })}
-                onContextMenu={(e) => openBranchMenu(e, b)}
-                title={`${b.shortName} (double-click to checkout)`}
-              >
-                <span className="orbit-tree-label">
-                  {b.current ? (
-                    <span className="orbit-current-star">●</span>
-                  ) : (
-                    <span className="orbit-branch-icon">⎇</span>
-                  )}
-                  {b.shortName}
-                </span>
-                {(b.ahead > 0 || b.behind > 0) && (
-                  <span className="orbit-mini-badge">
-                    {b.ahead > 0 ? `↑${b.ahead}` : ''}
-                    {b.behind > 0 ? `↓${b.behind}` : ''}
+            localBranches.map((b) => {
+              const isSelected = selectedBranches.includes(b.shortName);
+              return (
+                <div
+                  key={b.name}
+                  role="button"
+                  tabIndex={0}
+                  className={`orbit-tree-item ${isSelected ? 'selected' : ''}`}
+                  onClick={(e) => handleRowClick(e, b.shortName)}
+                  onKeyDown={(e) => handleRowKeyDown(e, b.shortName)}
+                  onDoubleClick={() => !b.current && postToExtension({ type: 'checkout', target: b.name })}
+                  onContextMenu={(e) => openBranchMenu(e, b)}
+                  title={`${b.shortName} — ${dict.branchRowHint}`}
+                >
+                  <span className="orbit-tree-main">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isSelected}
+                      aria-label={b.shortName}
+                      className={`orbit-branch-check ${isSelected ? 'checked' : ''}`}
+                      onClick={(e) => handleCheckboxClick(e, b.shortName)}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      title={dict.branchMultiSelectHint}
+                    >
+                      {isSelected ? '✓' : ''}
+                    </button>
+                    <span className="orbit-tree-label">
+                      {b.current ? (
+                        <span className="orbit-current-star">●</span>
+                      ) : (
+                        <span className="orbit-branch-icon">⎇</span>
+                      )}
+                      {b.shortName}
+                    </span>
                   </span>
-                )}
-              </button>
-            ))}
+                  {(b.ahead > 0 || b.behind > 0) && (
+                    <span className="orbit-mini-badge">
+                      {b.ahead > 0 ? `↑${b.ahead}` : ''}
+                      {b.behind > 0 ? `↓${b.behind}` : ''}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
         </div>
 
         {/* Remote Branches */}
@@ -304,18 +488,38 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
             </span>
           </div>
           {isRemoteOpen &&
-            remoteBranches.map((b) => (
-              <button
-                key={b.name}
-                type="button"
-                className={`orbit-tree-item ${selectedBranches.includes(b.shortName) ? 'selected' : ''}`}
-                onClick={() => selectBranchFilter(b.shortName)}
-                onDoubleClick={() => postToExtension({ type: 'checkout', target: b.name })}
-                onContextMenu={(e) => openBranchMenu(e, b)}
-              >
-                <span className="orbit-tree-label">☁ {b.shortName}</span>
-              </button>
-            ))}
+            remoteBranches.map((b) => {
+              const isSelected = selectedBranches.includes(b.shortName);
+              return (
+                <div
+                  key={b.name}
+                  role="button"
+                  tabIndex={0}
+                  className={`orbit-tree-item ${isSelected ? 'selected' : ''}`}
+                  onClick={(e) => handleRowClick(e, b.shortName)}
+                  onKeyDown={(e) => handleRowKeyDown(e, b.shortName)}
+                  onDoubleClick={() => postToExtension({ type: 'checkout', target: b.name })}
+                  onContextMenu={(e) => openBranchMenu(e, b)}
+                  title={`${b.shortName} — ${dict.branchRowHint}`}
+                >
+                  <span className="orbit-tree-main">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isSelected}
+                      aria-label={b.shortName}
+                      className={`orbit-branch-check ${isSelected ? 'checked' : ''}`}
+                      onClick={(e) => handleCheckboxClick(e, b.shortName)}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      title={dict.branchMultiSelectHint}
+                    >
+                      {isSelected ? '✓' : ''}
+                    </button>
+                    <span className="orbit-tree-label">☁ {b.shortName}</span>
+                  </span>
+                </div>
+              );
+            })}
         </div>
 
         {/* Tags */}
@@ -327,30 +531,50 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ state, locale, onOpenC
             </span>
           </div>
           {isTagsOpen &&
-            filteredTags.map((tag) => (
-              <button
-                key={tag.name}
-                type="button"
-                className={`orbit-tree-item ${selectedBranches.includes(tag.name) ? 'selected' : ''}`}
-                onClick={() => selectBranchFilter(tag.name)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  onOpenContextMenu(e.clientX, e.clientY, [
-                    {
-                      label: dict.ctxCheckout,
-                      onClick: () => postToExtension({ type: 'checkout', target: tag.name }),
-                    },
-                    {
-                      label: dict.ctxDeleteTag,
-                      danger: true,
-                      onClick: () => postToExtension({ type: 'deleteTag', name: tag.name }),
-                    },
-                  ]);
-                }}
-              >
-                <span className="orbit-tree-label">🏷 {tag.name}</span>
-              </button>
-            ))}
+            filteredTags.map((tag) => {
+              const isSelected = selectedBranches.includes(tag.name);
+              return (
+                <div
+                  key={tag.name}
+                  role="button"
+                  tabIndex={0}
+                  className={`orbit-tree-item ${isSelected ? 'selected' : ''}`}
+                  onClick={(e) => handleRowClick(e, tag.name)}
+                  onKeyDown={(e) => handleRowKeyDown(e, tag.name)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    onOpenContextMenu(e.clientX, e.clientY, [
+                      {
+                        label: dict.ctxCheckout,
+                        onClick: () => postToExtension({ type: 'checkout', target: tag.name }),
+                      },
+                      {
+                        label: dict.ctxDeleteTag,
+                        danger: true,
+                        onClick: () => postToExtension({ type: 'deleteTag', name: tag.name }),
+                      },
+                    ]);
+                  }}
+                  title={`${tag.name} — ${dict.tagRowHint}`}
+                >
+                  <span className="orbit-tree-main">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isSelected}
+                      aria-label={tag.name}
+                      className={`orbit-branch-check ${isSelected ? 'checked' : ''}`}
+                      onClick={(e) => handleCheckboxClick(e, tag.name)}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      title={dict.branchMultiSelectHint}
+                    >
+                      {isSelected ? '✓' : ''}
+                    </button>
+                    <span className="orbit-tree-label">🏷 {tag.name}</span>
+                  </span>
+                </div>
+              );
+            })}
         </div>
 
         {/* Stashes */}

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { pruneMissingBranchRefs } from '../../shared/branchSelection';
 import { resolveLocale, t } from '../../shared/i18n';
 import {
   formatEditorTabTitle,
@@ -592,7 +593,7 @@ export class OrbitViewProvider
         skip: loadMore ? nonWorkingLoadedCount : 0,
       };
 
-      const stashShasSync =
+      let stashShasSync =
         !session.filter.branches || session.filter.branches.length === 0
           ? readStashShasSync(repoPath)
           : [];
@@ -615,6 +616,17 @@ export class OrbitViewProvider
         if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
           return;
         }
+        if (effectiveFilter.branches && effectiveFilter.branches.length > 0) {
+          const pruned = pruneMissingBranchRefs(effectiveFilter.branches, refs.branches, refs.tags);
+          if (pruned.length !== effectiveFilter.branches.length) {
+            const nextBranches = pruned.length > 0 ? pruned : undefined;
+            session.filter = { ...session.filter, branches: nextBranches };
+            effectiveFilter.branches = nextBranches;
+            if (!nextBranches) {
+              stashShasSync = readStashShasSync(repoPath);
+            }
+          }
+        }
         rawLog = await getCommitLogRaw(
           this.executor,
           repoPath,
@@ -629,6 +641,27 @@ export class OrbitViewProvider
           getCommitLogRaw(this.executor, repoPath, effectiveFilter, stashShasSync),
           getStashes(this.executor, repoPath),
         ]);
+        if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
+          return;
+        }
+        if (effectiveFilter.branches && effectiveFilter.branches.length > 0) {
+          const pruned = pruneMissingBranchRefs(effectiveFilter.branches, refs.branches, refs.tags);
+          if (pruned.length !== effectiveFilter.branches.length) {
+            const nextBranches = pruned.length > 0 ? pruned : undefined;
+            session.filter = { ...session.filter, branches: nextBranches };
+            effectiveFilter.branches = nextBranches;
+            if (!nextBranches) {
+              stashShasSync = readStashShasSync(repoPath);
+            }
+            rawLog = await getCommitLogRaw(
+              this.executor,
+              repoPath,
+              effectiveFilter,
+              stashShasSync,
+              refs.branches,
+            );
+          }
+        }
       }
 
       if (session.disposed || gen !== session.refreshGeneration || session.activeRepoPath !== repoPath) {
