@@ -448,11 +448,81 @@ export async function hasHeadCommit(executor: GitExecutor, repoPath: string): Pr
   return res.exitCode === 0;
 }
 
+export function resolveLogBranchRefs(
+  filter: Pick<LogFilter, 'branches' | 'hideRemotes'>,
+  branches: readonly BranchInfo[] = [],
+): string[] {
+  if (!filter.branches || filter.branches.length === 0) {
+    return [];
+  }
+
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  const addRef = (ref: string) => {
+    if (!seen.has(ref)) {
+      seen.add(ref);
+      resolved.push(ref);
+    }
+  };
+
+  if (filter.hideRemotes || branches.length === 0) {
+    for (const ref of filter.branches) {
+      addRef(ref);
+    }
+    return resolved;
+  }
+
+  const localByShortName = new Map<string, BranchInfo>();
+  const localByName = new Map<string, BranchInfo>();
+  const remoteByShortName = new Map<string, BranchInfo>();
+  const remoteByName = new Map<string, BranchInfo>();
+
+  for (const b of branches) {
+    if (b.isRemote) {
+      remoteByShortName.set(b.shortName, b);
+      remoteByName.set(b.name, b);
+    } else {
+      localByShortName.set(b.shortName, b);
+      localByName.set(b.name, b);
+    }
+  }
+
+  const findRemoteTrackingBranch = (upstream: string): BranchInfo | undefined =>
+    remoteByShortName.get(upstream) ??
+    remoteByName.get(upstream) ??
+    remoteByName.get(`refs/remotes/${upstream}`) ??
+    (upstream.startsWith('remotes/') ? remoteByName.get(`refs/${upstream}`) : undefined);
+
+  const initialRefs = new Set(filter.branches);
+
+  for (const ref of filter.branches) {
+    addRef(ref);
+    const local = localByShortName.get(ref) ?? localByName.get(ref);
+    if (!local?.upstream) {
+      continue;
+    }
+    const remoteTracking = findRemoteTrackingBranch(local.upstream);
+    if (
+      remoteTracking &&
+      !initialRefs.has(remoteTracking.shortName) &&
+      !initialRefs.has(remoteTracking.name) &&
+      !seen.has(remoteTracking.shortName) &&
+      !seen.has(remoteTracking.name)
+    ) {
+      seen.add(remoteTracking.shortName);
+      addRef(remoteTracking.name);
+    }
+  }
+
+  return resolved;
+}
+
 export async function getCommitLogRaw(
   executor: GitExecutor,
   repoPath: string,
   filter: LogFilter,
   stashShas: readonly string[] = [],
+  branches: readonly BranchInfo[] = [],
 ): Promise<{ rawStdout: string; pageSize: number }> {
   const pageSize = filter.maxCount ?? 150;
   const format = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%D%x1f%s%x1f%b%x00';
@@ -481,7 +551,7 @@ export async function getCommitLogRaw(
   }
 
   if (filter.branches && filter.branches.length > 0) {
-    args.push(...filter.branches);
+    args.push(...resolveLogBranchRefs(filter, branches));
   } else {
     args.push('--branches', '--tags', 'HEAD');
     if (!filter.hideRemotes) {
@@ -568,7 +638,7 @@ export async function getCommitLog(
   stashes: StashEntry[],
 ): Promise<{ commits: GitCommit[]; hasMore: boolean }> {
   const stashShas = stashes.map((s) => s.sha);
-  const { rawStdout, pageSize } = await getCommitLogRaw(executor, repoPath, filter, stashShas);
+  const { rawStdout, pageSize } = await getCommitLogRaw(executor, repoPath, filter, stashShas, branches);
   const parsed = rawStdout ? parseGitLogOutput(rawStdout, branches, new Set(stashShas)) : [];
   const hasMore = parsed.length > pageSize;
   const commits = hasMore ? parsed.slice(0, pageSize) : parsed;

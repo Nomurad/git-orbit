@@ -15,6 +15,7 @@ import {
   parseForEachRefBranches,
   parsePorcelainStatusZ,
   parseSubmoduleStatusLines,
+  resolveLogBranchRefs,
 } from '../src/extension/git/logParser';
 import {
   gitCreateBranch,
@@ -23,7 +24,7 @@ import {
   gitStashAction,
   gitStashSave,
 } from '../src/extension/git/operations';
-import { WORKING_TREE_SHA } from '../src/shared/types';
+import { WORKING_TREE_SHA, type BranchInfo } from '../src/shared/types';
 
 const tempDirs: string[] = [];
 
@@ -128,6 +129,100 @@ describe('logParser unit parsers', () => {
       { name: 'v0.1.0', sha: 'aaaa111' },
     ]);
   });
+
+  it('resolves tracking branches for selected local branches only when remotes are shown and tracking ref exists', () => {
+    const branches: BranchInfo[] = [
+      {
+        name: 'refs/heads/main',
+        shortName: 'main',
+        isRemote: false,
+        current: true,
+        sha: '111',
+        upstream: 'origin/main',
+        ahead: 1,
+        behind: 1,
+      },
+      {
+        name: 'refs/remotes/origin/main',
+        shortName: 'origin/main',
+        isRemote: true,
+        remoteName: 'origin',
+        current: false,
+        sha: '222',
+        ahead: 0,
+        behind: 0,
+      },
+      {
+        name: 'refs/heads/feat',
+        shortName: 'feat',
+        isRemote: false,
+        current: false,
+        sha: '333',
+        upstream: 'upstream/release-1',
+        ahead: 0,
+        behind: 0,
+      },
+      {
+        name: 'refs/remotes/upstream/release-1',
+        shortName: 'upstream/release-1',
+        isRemote: true,
+        remoteName: 'upstream',
+        current: false,
+        sha: '444',
+        ahead: 0,
+        behind: 0,
+      },
+      {
+        name: 'refs/heads/local-only',
+        shortName: 'local-only',
+        isRemote: false,
+        current: false,
+        sha: '555',
+        ahead: 0,
+        behind: 0,
+      },
+      {
+        name: 'refs/heads/gone-branch',
+        shortName: 'gone-branch',
+        isRemote: false,
+        current: false,
+        sha: '666',
+        upstream: 'origin/gone-branch',
+        ahead: 0,
+        behind: 0,
+      },
+    ];
+
+    expect(resolveLogBranchRefs({ branches: ['main'], hideRemotes: false }, branches)).toEqual([
+      'main',
+      'refs/remotes/origin/main',
+    ]);
+    expect(resolveLogBranchRefs({ branches: ['feat'] }, branches)).toEqual([
+      'feat',
+      'refs/remotes/upstream/release-1',
+    ]);
+    expect(resolveLogBranchRefs({ branches: ['main'], hideRemotes: true }, branches)).toEqual([
+      'main',
+    ]);
+    expect(resolveLogBranchRefs({ branches: ['local-only'], hideRemotes: false }, branches)).toEqual([
+      'local-only',
+    ]);
+    expect(resolveLogBranchRefs({ branches: ['gone-branch'], hideRemotes: false }, branches)).toEqual([
+      'gone-branch',
+    ]);
+    expect(resolveLogBranchRefs({ branches: ['origin/main'], hideRemotes: false }, branches)).toEqual([
+      'origin/main',
+    ]);
+    expect(resolveLogBranchRefs({ branches: ['v0.1.0'], hideRemotes: false }, branches)).toEqual([
+      'v0.1.0',
+    ]);
+    expect(
+      resolveLogBranchRefs({ branches: ['main', 'origin/main'], hideRemotes: false }, branches),
+    ).toEqual(['main', 'origin/main']);
+    expect(
+      resolveLogBranchRefs({ branches: ['origin/main', 'main'], hideRemotes: false }, branches),
+    ).toEqual(['origin/main', 'main']);
+  });
 });
 
 describe('logParser & operations real Git integration', () => {
@@ -199,5 +294,114 @@ describe('logParser & operations real Git integration', () => {
 
     const wtDetails = await getCommitDetails(executor, repo, WORKING_TREE_SHA);
     expect(wtDetails.files.map((f) => f.path)).toEqual(['README.md']);
+  });
+
+  it('includes tracking branch commits for a selected local branch only when hideRemotes is false', async () => {
+    const localRepo = makeTempRepo();
+    const executor = new GitExecutor();
+
+    await executor.exec(['init', '-b', 'main'], { cwd: localRepo });
+    await executor.exec(['config', 'user.name', 'Local User'], { cwd: localRepo });
+    await executor.exec(['config', 'user.email', 'local@example.com'], { cwd: localRepo });
+    await executor.exec(['config', 'remote.origin.url', 'https://example.com/repo.git'], {
+      cwd: localRepo,
+    });
+    await executor.exec(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], {
+      cwd: localRepo,
+    });
+
+    fs.writeFileSync(path.join(localRepo, 'base.txt'), 'base\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: localRepo });
+    await executor.exec(['commit', '-m', 'Base commit'], { cwd: localRepo });
+    const baseSha = (await executor.exec(['rev-parse', 'HEAD'], { cwd: localRepo })).stdout.trim();
+
+    // Create remote-only commit on refs/remotes/origin/main
+    await executor.exec(['checkout', '--detach', baseSha], { cwd: localRepo });
+    fs.writeFileSync(path.join(localRepo, 'remote.txt'), 'remote\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: localRepo });
+    await executor.exec(['commit', '-m', 'Remote main commit'], { cwd: localRepo });
+    const remoteMainSha = (await executor.exec(['rev-parse', 'HEAD'], { cwd: localRepo })).stdout.trim();
+    await executor.exec(['update-ref', 'refs/remotes/origin/main', remoteMainSha], {
+      cwd: localRepo,
+    });
+
+    // Create unrelated remote branch refs/remotes/origin/other
+    await executor.exec(['checkout', '--detach', baseSha], { cwd: localRepo });
+    fs.writeFileSync(path.join(localRepo, 'other.txt'), 'other\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: localRepo });
+    await executor.exec(['commit', '-m', 'Other branch commit'], { cwd: localRepo });
+    const otherSha = (await executor.exec(['rev-parse', 'HEAD'], { cwd: localRepo })).stdout.trim();
+    await executor.exec(['update-ref', 'refs/remotes/origin/other', otherSha], {
+      cwd: localRepo,
+    });
+
+    // Advance local main and configure upstream tracking to origin/main
+    await executor.exec(['checkout', 'main'], { cwd: localRepo });
+    fs.writeFileSync(path.join(localRepo, 'local.txt'), 'local\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: localRepo });
+    await executor.exec(['commit', '-m', 'Local main commit'], { cwd: localRepo });
+    await executor.exec(['branch', '--set-upstream-to=origin/main', 'main'], { cwd: localRepo });
+
+    // Create local-only branch with no upstream
+    await executor.exec(['checkout', '-b', 'no-upstream'], { cwd: localRepo });
+    fs.writeFileSync(path.join(localRepo, 'noupstream.txt'), 'no-upstream\n', 'utf8');
+    await executor.exec(['add', '.'], { cwd: localRepo });
+    await executor.exec(['commit', '-m', 'Local only commit'], { cwd: localRepo });
+
+    const branches = await getBranches(executor, localRepo);
+
+    const withRemotes = await getCommitLog(
+      executor,
+      localRepo,
+      { branches: ['main'], hideRemotes: false, maxCount: 20 },
+      branches,
+      [],
+    );
+    const withRemotesSubjects = withRemotes.commits.map((c) => c.subject);
+    expect(withRemotesSubjects).toContain('Local main commit');
+    expect(withRemotesSubjects).toContain('Remote main commit');
+    expect(withRemotesSubjects).toContain('Base commit');
+    expect(withRemotesSubjects).not.toContain('Other branch commit');
+    expect(withRemotesSubjects).not.toContain('Local only commit');
+
+    const withoutRemotes = await getCommitLog(
+      executor,
+      localRepo,
+      { branches: ['main'], hideRemotes: true, maxCount: 20 },
+      branches,
+      [],
+    );
+    const withoutRemotesSubjects = withoutRemotes.commits.map((c) => c.subject);
+    expect(withoutRemotesSubjects).toContain('Local main commit');
+    expect(withoutRemotesSubjects).toContain('Base commit');
+    expect(withoutRemotesSubjects).not.toContain('Remote main commit');
+    expect(withoutRemotesSubjects).not.toContain('Other branch commit');
+
+    const noUpstreamLog = await getCommitLog(
+      executor,
+      localRepo,
+      { branches: ['no-upstream'], hideRemotes: false, maxCount: 20 },
+      branches,
+      [],
+    );
+    const noUpstreamSubjects = noUpstreamLog.commits.map((c) => c.subject);
+    expect(noUpstreamSubjects).toContain('Local only commit');
+    expect(noUpstreamSubjects).toContain('Local main commit');
+    expect(noUpstreamSubjects).not.toContain('Remote main commit');
+
+    // Simulate pruned/gone remote tracking ref while branch.main.merge config still exists
+    await executor.exec(['update-ref', '-d', 'refs/remotes/origin/main'], { cwd: localRepo });
+    const branchesAfterPrune = await getBranches(executor, localRepo);
+    const afterPruneLog = await getCommitLog(
+      executor,
+      localRepo,
+      { branches: ['main'], hideRemotes: false, maxCount: 20 },
+      branchesAfterPrune,
+      [],
+    );
+    const afterPruneSubjects = afterPruneLog.commits.map((c) => c.subject);
+    expect(afterPruneSubjects).toContain('Local main commit');
+    expect(afterPruneSubjects).toContain('Base commit');
+    expect(afterPruneSubjects).not.toContain('Remote main commit');
   });
 });

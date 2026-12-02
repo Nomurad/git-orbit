@@ -5,12 +5,15 @@ import { resolveLocale, t } from '../../shared/i18n';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../shared/protocol';
 import {
   WORKING_TREE_SHA,
+  type BranchInfo,
   type CommitDetails,
   type GitCommit,
   type LogFilter,
   type RepoInfo,
   type RepositoryState,
+  type StashEntry,
   type SubmoduleInfo,
+  type TagInfo,
 } from '../../shared/types';
 import { GitCommandError, type GitExecutor } from '../git/gitExecutor';
 import {
@@ -53,7 +56,7 @@ import { RepoWatcher } from '../git/repoWatcher';
 import { discoverWorkspaceRepos } from '../git/vscodeGitBridge';
 import { openCommitFileDiff, openConflictedFileInMergeEditor } from './gitContentProvider';
 import { RebasePanelManager } from './rebasePanelProvider';
-import { buildWebviewHtml } from './webviewHtml';
+import { buildWebviewHtml, readFontSettings } from './webviewHtml';
 
 const MAX_DETAILS_CACHE = 100;
 
@@ -110,7 +113,13 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
     };
-    webviewView.webview.html = buildWebviewHtml(webviewView.webview, this.extensionUri, 'panel', locale);
+    webviewView.webview.html = buildWebviewHtml(
+      webviewView.webview,
+      this.extensionUri,
+      'panel',
+      locale,
+      readFontSettings(),
+    );
 
     webviewView.webview.onDidReceiveMessage((msg: WebviewToExtensionMessage) => {
       void this.handleMessage(msg);
@@ -221,6 +230,15 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     }
   }
 
+  /**
+   * Reads the latest font configuration and syncs it to active Webviews.
+   */
+  syncFontSettings(): void {
+    const settings = readFontSettings();
+    this.postIfReady({ type: 'fontSettings', settings });
+    this.rebasePanelManager.syncFontSettings(settings);
+  }
+
   private getPageSize(): number {
     return vscode.workspace.getConfiguration('gitOrbit').get<number>('log.pageSize', 150);
   }
@@ -283,12 +301,39 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
           ? readStashShasSync(repoPath)
           : [];
 
-      // Phase 1: Critical First Paint — run refs, commit log, and stashes in parallel
-      const [refs, rawLog, stashes] = await Promise.all([
-        getRefs(this.executor, repoPath),
-        getCommitLogRaw(this.executor, repoPath, effectiveFilter, stashShasSync),
-        getStashes(this.executor, repoPath),
-      ]);
+      const needsTrackingBranches = Boolean(
+        !effectiveFilter.hideRemotes &&
+          effectiveFilter.branches &&
+          effectiveFilter.branches.length > 0,
+      );
+
+      let refs: { branches: BranchInfo[]; tags: TagInfo[] };
+      let rawLog: { rawStdout: string; pageSize: number };
+      let stashes: StashEntry[];
+
+      if (needsTrackingBranches) {
+        [refs, stashes] = await Promise.all([
+          getRefs(this.executor, repoPath),
+          getStashes(this.executor, repoPath),
+        ]);
+        if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
+          return;
+        }
+        rawLog = await getCommitLogRaw(
+          this.executor,
+          repoPath,
+          effectiveFilter,
+          stashShasSync,
+          refs.branches,
+        );
+      } else {
+        // Phase 1: Critical First Paint — run refs, commit log, and stashes in parallel
+        [refs, rawLog, stashes] = await Promise.all([
+          getRefs(this.executor, repoPath),
+          getCommitLogRaw(this.executor, repoPath, effectiveFilter, stashShasSync),
+          getStashes(this.executor, repoPath),
+        ]);
+      }
 
       if (gen !== this.refreshGeneration || this.activeRepoPath !== repoPath) {
         return;
@@ -513,6 +558,7 @@ export class OrbitViewProvider implements vscode.WebviewViewProvider, vscode.Dis
     switch (msg.type) {
       case 'ready': {
         this.webviewReady = true;
+        this.post({ type: 'fontSettings', settings: readFontSettings() });
         if (this.activeRepoPath) {
           const cached = this.repoStateCache.get(this.activeRepoPath);
           if (cached) {
