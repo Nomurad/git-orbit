@@ -1,11 +1,12 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import type { FontSettings } from '../../shared/fontSettings';
 import { resolveLocale, t } from '../../shared/i18n';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../shared/protocol';
 import type { GitExecutor } from '../git/gitExecutor';
 import { getInteractiveRebaseRange, runInteractiveRebase } from '../git/interactiveRebase';
 import { getInProgressOperation, getWorkingTreeStatus } from '../git/logParser';
-import { buildWebviewHtml } from './webviewHtml';
+import { buildWebviewHtml, readFontSettings } from './webviewHtml';
 
 export class RebasePanelManager {
   private activePanel?: vscode.WebviewPanel;
@@ -45,7 +46,13 @@ export class RebasePanelManager {
     );
 
     this.activePanel = panel;
-    panel.webview.html = buildWebviewHtml(panel.webview, this.extensionUri, 'interactive-rebase', locale);
+    panel.webview.html = buildWebviewHtml(
+      panel.webview,
+      this.extensionUri,
+      'interactive-rebase',
+      locale,
+      readFontSettings(),
+    );
 
     const post = (msg: ExtensionToWebviewMessage) => {
       void panel.webview.postMessage(msg);
@@ -55,6 +62,7 @@ export class RebasePanelManager {
 
     panel.webview.onDidReceiveMessage(async (msg: WebviewToExtensionMessage) => {
       if (msg.type === 'rebasePanelReady') {
+        post({ type: 'fontSettings', settings: readFontSettings() });
         post({
           type: 'interactiveRebaseInit',
           locale,
@@ -107,5 +115,14 @@ export class RebasePanelManager {
         this.activePanel = undefined;
       }
     });
+  }
+
+  /**
+   * Pushes updated font settings to an open Interactive Rebase panel if active.
+   */
+  syncFontSettings(settings: FontSettings): void {
+    if (this.activePanel) {
+      void this.activePanel.webview.postMessage({ type: 'fontSettings', settings });
+    }
   }
 }

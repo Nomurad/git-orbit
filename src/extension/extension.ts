@@ -55,6 +55,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration('gitOrbit.repositoryScanDepth')) {
         void orbitProvider.refreshReposAndState();
       }
+      if (
+        e.affectsConfiguration('gitOrbit.fontFamily') ||
+        e.affectsConfiguration('gitOrbit.fontSize')
+      ) {
+        orbitProvider.syncFontSettings();
+      }
     }),
   );
 }

@@ -11,5 +11,7 @@
   "config.autoFetch.enabled": "バックグラウンドでの定期的な git fetch を有効にします。",
   "config.autoFetch.intervalMinutes": "Auto-Fetch 有効時の実行間隔（分）を指定します。",
   "config.repositoryScanDepth": "ワークスペースフォルダ配下で Git リポジトリを探索する最大階層数（デフォルト: 2）。",
-  "config.log.pageSize": "コミットグラフで1回あたりに読み込むコミット件数。"
+  "config.log.pageSize": "コミットグラフで1回あたりに読み込むコミット件数。",
+  "config.fontFamily": "Git Orbit パネルで使用するフォントの種類（font-family）を指定します。空の場合は VS Code 標準の UI フォントを使用します。",
+  "config.fontSize": "Git Orbit パネルで使用するフォントサイズ（px）を指定します（デフォルト: 13）。"
 }

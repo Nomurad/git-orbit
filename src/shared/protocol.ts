@@ -1,3 +1,4 @@
+import type { FontSettings } from './fontSettings';
 import type {
   ChangedFile,
   CommitDetails,
@@ -41,6 +42,7 @@ export type WebviewToExtensionMessage =
 
 export type ExtensionToWebviewMessage =
   | { type: 'init'; locale: LocaleCode; mode: 'panel' | 'interactive-rebase' }
+  | { type: 'fontSettings'; settings: FontSettings }
   | { type: 'stateUpdate'; state: RepositoryState; appendCommits?: boolean }
   | { type: 'commitDetails'; details: CommitDetails }
   | { type: 'loading'; busy: boolean; label?: string }

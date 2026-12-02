@@ -1,18 +1,42 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
+import {
+  DEFAULT_FONT_SIZE,
+  normalizeFontSettings,
+  type FontSettings,
+} from '../../shared/fontSettings';
 import type { LocaleCode } from '../../shared/protocol';
+
+/**
+ * Reads and normalizes Git Orbit font settings from VS Code workspace configuration.
+ */
+export function readFontSettings(): FontSettings {
+  const cfg = vscode.workspace.getConfiguration('gitOrbit');
+  return normalizeFontSettings({
+    fontFamily: cfg.get<string>('fontFamily', ''),
+    fontSize: cfg.get<number>('fontSize', DEFAULT_FONT_SIZE),
+  });
+}
 
 export function buildWebviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   mode: 'panel' | 'interactive-rebase',
   locale: LocaleCode,
+  fontSettings: FontSettings = readFontSettings(),
 ): string {
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'dist', 'webview', 'main.js'));
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'dist', 'webview', 'main.css'));
   const nonce = randomBytes(16).toString('hex');
 
-  const bootConfig = JSON.stringify({ mode, locale });
+  const bootConfig = JSON.stringify({
+    mode,
+    locale,
+    fontSettings: normalizeFontSettings(fontSettings),
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
 
   return `<!DOCTYPE html>
 <html lang="${locale}">

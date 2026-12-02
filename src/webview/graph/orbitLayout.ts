@@ -43,13 +43,13 @@ export function laneToX(lane: number): number {
   return GRAPH_PADDING_X + lane * LANE_WIDTH;
 }
 
-export function segmentToSvgPath(seg: OrbitSegment): string {
+export function segmentToSvgPath(seg: OrbitSegment, rowHeight = ROW_HEIGHT): string {
   const x1 = laneToX(seg.fromLane);
   const x2 = laneToX(seg.toLane);
-  const midY = ROW_HEIGHT / 2;
+  const midY = rowHeight / 2;
 
   if (seg.half === 'full') {
-    return `M ${x1} 0 L ${x2} ${ROW_HEIGHT}`;
+    return `M ${x1} 0 L ${x2} ${rowHeight}`;
   }
 
   if (seg.half === 'top') {
@@ -59,12 +59,12 @@ export function segmentToSvgPath(seg: OrbitSegment): string {
     return `M ${x1} 0 C ${x1} ${midY * 0.65}, ${x2} ${midY * 0.35}, ${x2} ${midY}`;
   }
 
-  // bottom half: midY -> ROW_HEIGHT
+  // bottom half: midY -> rowHeight
   if (x1 === x2) {
-    return `M ${x1} ${midY} L ${x2} ${ROW_HEIGHT}`;
+    return `M ${x1} ${midY} L ${x2} ${rowHeight}`;
   }
-  const span = ROW_HEIGHT - midY;
-  return `M ${x1} ${midY} C ${x1} ${midY + span * 0.65}, ${x2} ${midY + span * 0.35}, ${x2} ${ROW_HEIGHT}`;
+  const span = rowHeight - midY;
+  return `M ${x1} ${midY} C ${x1} ${midY + span * 0.65}, ${x2} ${midY + span * 0.35}, ${x2} ${rowHeight}`;
 }
 
 function allocateSlot(lanes: Array<ActiveLane | null>): number {

@@ -123,6 +123,18 @@
           "minimum": 50,
           "maximum": 2000,
           "description": "%config.log.pageSize%"
+        },
+        "gitOrbit.fontFamily": {
+          "type": "string",
+          "default": "",
+          "description": "%config.fontFamily%"
+        },
+        "gitOrbit.fontSize": {
+          "type": "number",
+          "default": 13,
+          "minimum": 8,
+          "maximum": 32,
+          "description": "%config.fontSize%"
         }
       }
     }

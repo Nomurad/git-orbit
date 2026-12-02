@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { t } from '../../shared/i18n';
 import type { ExtensionToWebviewMessage, LocaleCode } from '../../shared/protocol';
 import type { RebaseTodoAction, RebaseTodoItem } from '../../shared/types';
-import { postToExtension, useExtensionMessages } from '../hooks/useVscodeApi';
+import { applyFontSettingsToDocument, postToExtension, useExtensionMessages } from '../hooks/useVscodeApi';
 
 interface InteractiveRebaseViewProps {
   initialLocale: LocaleCode;
@@ -34,6 +34,8 @@ export const InteractiveRebaseView: React.FC<InteractiveRebaseViewProps> = ({ in
     } else if (msg.type === 'interactiveRebaseProgress') {
       setBusy(msg.busy);
       setError(msg.error);
+    } else if (msg.type === 'fontSettings') {
+      applyFontSettingsToDocument(msg.settings);
     }
   }, []);
 

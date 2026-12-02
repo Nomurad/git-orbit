@@ -62,4 +62,23 @@ describe('orbitLayout', () => {
       }
     }
   });
+
+  it('scales SVG segment paths cleanly for custom row heights', () => {
+    const customHeight = 38;
+    const midY = customHeight / 2;
+
+    expect(
+      segmentToSvgPath({ fromLane: 0, toLane: 0, half: 'full', colorIndex: 0 }, customHeight),
+    ).toBe(`M 10 0 L 10 ${customHeight}`);
+
+    expect(
+      segmentToSvgPath({ fromLane: 1, toLane: 0, half: 'top', colorIndex: 0 }, customHeight),
+    ).toBe(`M 22 0 C 22 ${midY * 0.65}, 10 ${midY * 0.35}, 10 ${midY}`);
+
+    expect(
+      segmentToSvgPath({ fromLane: 0, toLane: 1, half: 'bottom', colorIndex: 0 }, customHeight),
+    ).toBe(
+      `M 10 ${midY} C 10 ${midY + (customHeight - midY) * 0.65}, 22 ${midY + (customHeight - midY) * 0.35}, 22 ${customHeight}`,
+    );
+  });
 });

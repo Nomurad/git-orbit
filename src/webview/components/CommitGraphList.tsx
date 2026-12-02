@@ -1,5 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { computeRowHeight, DEFAULT_FONT_SIZE } from '../../shared/fontSettings';
 import { t } from '../../shared/i18n';
 import type { LocaleCode } from '../../shared/protocol';
 import type { GitCommit, RepositoryState } from '../../shared/types';
@@ -9,7 +10,6 @@ import {
   LANE_WIDTH,
   laneToX,
   ORBIT_COLORS,
-  ROW_HEIGHT,
   segmentToSvgPath,
 } from '../graph/orbitLayout';
 import { postToExtension } from '../hooks/useVscodeApi';
@@ -18,6 +18,7 @@ import type { ContextMenuItem } from './ContextMenu';
 interface CommitGraphListProps {
   state: RepositoryState;
   locale: LocaleCode;
+  fontSize?: number;
   selectedSha?: string;
   onSelectCommit: (sha: string) => void;
   onOpenContextMenu: (x: number, y: number, items: ContextMenuItem[]) => void;
@@ -53,11 +54,13 @@ function getInitials(name: string): string {
 export const CommitGraphList: React.FC<CommitGraphListProps> = ({
   state,
   locale,
+  fontSize = DEFAULT_FONT_SIZE,
   selectedSha,
   onSelectCommit,
   onOpenContextMenu,
 }) => {
   const dict = t(locale);
+  const rowHeight = computeRowHeight(fontSize);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const [searchInput, setSearchInput] = useState(state.filter.search ?? '');
@@ -137,9 +140,13 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
   const rowVirtualizer = useVirtualizer({
     count: state.commits.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 20,
   });
+
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [rowHeight, rowVirtualizer]);
 
   const openCommitContextMenu = (e: React.MouseEvent, commit: GitCommit) => {
     e.preventDefault();
@@ -326,7 +333,7 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
             }
 
             const cx = laneToX(rowLayout.nodeLane);
-            const cy = ROW_HEIGHT / 2;
+            const cy = rowHeight / 2;
             const nodeColor = ORBIT_COLORS[rowLayout.nodeColorIndex % ORBIT_COLORS.length];
             const isSelected = selectedSha === commit.sha;
             const nodeOffRight = cx > clampedPanX + effectiveGraphWidth - 4;
@@ -345,7 +352,7 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
                   top: 0,
                   left: 0,
                   width: '100%',
-                  height: `${ROW_HEIGHT}px`,
+                  height: `${rowHeight}px`,
                   transform: `translateY(${virtualRow.start}px)`,
                 }}
                 onClick={() => onSelectCommit(commit.sha)}
@@ -359,14 +366,14 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
                 >
                   <svg
                     width={effectiveGraphWidth}
-                    height={ROW_HEIGHT}
-                    viewBox={`${clampedPanX} 0 ${effectiveGraphWidth} ${ROW_HEIGHT}`}
+                    height={rowHeight}
+                    viewBox={`${clampedPanX} 0 ${effectiveGraphWidth} ${rowHeight}`}
                     className="orbit-row-svg"
                   >
                     {rowLayout.segments.map((seg, sIdx) => (
                       <path
                         key={sIdx}
-                        d={segmentToSvgPath(seg)}
+                        d={segmentToSvgPath(seg, rowHeight)}
                         stroke={ORBIT_COLORS[seg.colorIndex % ORBIT_COLORS.length]}
                         strokeWidth={1.75}
                         strokeDasharray={seg.dashed ? '3 2.5' : undefined}

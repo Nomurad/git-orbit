@@ -1,4 +1,9 @@
 import { useEffect } from 'react';
+import {
+  buildCssFontFamily,
+  normalizeFontSettings,
+  type FontSettings,
+} from '../../shared/fontSettings';
 import type {
   ExtensionToWebviewMessage,
   LocaleCode,
@@ -17,6 +22,7 @@ declare global {
     __GIT_ORBIT_BOOT__?: {
       mode: 'panel' | 'interactive-rebase';
       locale: LocaleCode;
+      fontSettings?: FontSettings;
     };
   }
 }
@@ -54,11 +60,22 @@ export function useExtensionMessages(handler: (msg: ExtensionToWebviewMessage) =
   }, [handler]);
 }
 
-export function getBootConfig(): { mode: 'panel' | 'interactive-rebase'; locale: LocaleCode } {
-  return (
-    window.__GIT_ORBIT_BOOT__ ?? {
-      mode: 'panel',
-      locale: 'en',
-    }
-  );
+export function applyFontSettingsToDocument(settings: FontSettings): void {
+  const normalized = normalizeFontSettings(settings);
+  const root = document.documentElement;
+  root.style.setProperty('--orbit-font-family', buildCssFontFamily(normalized.fontFamily));
+  root.style.setProperty('--orbit-font-size', `${normalized.fontSize}px`);
+}
+
+export function getBootConfig(): {
+  mode: 'panel' | 'interactive-rebase';
+  locale: LocaleCode;
+  fontSettings: FontSettings;
+} {
+  const boot = window.__GIT_ORBIT_BOOT__;
+  return {
+    mode: boot?.mode ?? 'panel',
+    locale: boot?.locale ?? 'en',
+    fontSettings: normalizeFontSettings(boot?.fontSettings),
+  };
 }
