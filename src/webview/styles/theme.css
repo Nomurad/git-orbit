@@ -1450,6 +1450,7 @@ textarea {
   position: fixed;
   z-index: 9999;
   min-width: 210px;
+  max-width: 340px;
   padding: 4px;
   border-radius: 6px;
   background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
@@ -1468,6 +1469,9 @@ textarea {
   border-radius: 4px;
   font-size: 0.923rem;
   cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .orbit-context-item:hover:not(:disabled) {

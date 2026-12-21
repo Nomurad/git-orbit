@@ -95,6 +95,35 @@ export async function gitCheckout(
   await executor.exec(['checkout', normalized], { cwd: repoPath });
 }
 
+export async function gitSwitchBranch(
+  executor: GitExecutor,
+  repoPath: string,
+  branchName: string,
+): Promise<void> {
+  const localName = branchName.replace(/^refs\/heads\//, '');
+  await executor.exec(['switch', localName], { cwd: repoPath });
+}
+
+export async function gitSwitchTrackRemote(
+  executor: GitExecutor,
+  repoPath: string,
+  remoteRef: string,
+  localName: string,
+): Promise<void> {
+  const normalizedRef = remoteRef.startsWith('refs/remotes/')
+    ? remoteRef
+    : `refs/remotes/${remoteRef}`;
+  await executor.exec(['switch', '-c', localName, '--track', normalizedRef], { cwd: repoPath });
+}
+
+export async function gitCheckoutDetached(
+  executor: GitExecutor,
+  repoPath: string,
+  sha: string,
+): Promise<void> {
+  await executor.exec(['switch', '--detach', sha], { cwd: repoPath });
+}
+
 export async function gitCreateBranch(
   executor: GitExecutor,
   repoPath: string,

@@ -1,5 +1,9 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  isCommitCheckoutDisabled,
+  resolveCommitCheckoutPlan,
+} from '../../shared/commitCheckout';
 import type { CommitComparePair } from '../../shared/commitCompare';
 import { computeRowHeight, DEFAULT_FONT_SIZE } from '../../shared/fontSettings';
 import { t } from '../../shared/i18n';
@@ -206,11 +210,26 @@ export const CommitGraphList: React.FC<CommitGraphListProps> = ({
 
     const curLabel = state.currentBranch ?? 'HEAD';
     const isHead = commit.sha === state.headSha;
+    const checkoutPlan = resolveCommitCheckoutPlan(commit.sha, state.branches, state.headSha);
+    let checkoutLabel: string;
+    switch (checkoutPlan.kind) {
+      case 'switch-local':
+      case 'track-remote':
+        checkoutLabel = dict.ctxCheckoutBranch(checkoutPlan.branch.shortName);
+        break;
+      case 'select-branch':
+        checkoutLabel = dict.ctxCheckoutSelectBranch;
+        break;
+      case 'detached':
+        checkoutLabel = dict.ctxCheckoutDetached(commit.shortSha);
+        break;
+    }
 
     const items: ContextMenuItem[] = [
       {
-        label: dict.ctxCheckout,
-        onClick: () => postToExtension({ type: 'checkout', target: commit.sha }),
+        label: checkoutLabel,
+        disabled: isCommitCheckoutDisabled(checkoutPlan),
+        onClick: () => postToExtension({ type: 'checkoutCommit', sha: commit.sha }),
       },
       {
         label: dict.ctxNewBranchHere,
