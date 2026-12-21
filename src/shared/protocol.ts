@@ -27,6 +27,7 @@ export type WebviewToExtensionMessage =
   | { type: 'pull'; rebase?: boolean }
   | { type: 'push'; forceWithLease?: boolean; setUpstream?: boolean }
   | { type: 'checkout'; target: string }
+  | { type: 'checkoutCommit'; sha: string }
   | { type: 'createBranch'; startPoint?: string }
   | { type: 'deleteBranch'; name: string; isRemote?: boolean; remoteName?: string; force?: boolean }
   | { type: 'renameBranch'; oldName: string }

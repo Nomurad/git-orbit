@@ -2,6 +2,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { pruneMissingBranchRefs } from '../../shared/branchSelection';
+import {
+  resolveCommitCheckoutPlan,
+  type CommitCheckoutCandidate,
+} from '../../shared/commitCheckout';
 import { resolveLocale, t } from '../../shared/i18n';
 import {
   formatEditorTabTitle,
@@ -44,6 +48,7 @@ import {
 } from '../git/logParser';
 import {
   gitCheckout,
+  gitCheckoutDetached,
   gitConflictOperation,
   gitCreateBranch,
   gitCreateTag,
@@ -58,6 +63,8 @@ import {
   gitStashAction,
   gitStashSave,
   gitSubmoduleAction,
+  gitSwitchBranch,
+  gitSwitchTrackRemote,
 } from '../git/operations';
 import { readFastHeadSummary } from '../git/repoScanner';
 import { RepoWatcher } from '../git/repoWatcher';
@@ -1166,6 +1173,130 @@ export class OrbitViewProvider
           gitCheckout(this.executor, repo, msg.target),
         );
         return;
+
+      case 'checkoutCommit': {
+        if (!session.activeRepoPath) {
+          return;
+        }
+        const repoPath = session.activeRepoPath;
+        let branches: BranchInfo[];
+        let headSha: string | null;
+        try {
+          branches = await getBranches(this.executor, repoPath);
+          headSha =
+            branches.find((b) => b.current && !b.isRemote)?.sha ??
+            readFastHeadSummary(repoPath).headSha;
+          if (!headSha) {
+            const headRes = await this.executor.exec(['rev-parse', '--verify', 'HEAD'], {
+              cwd: repoPath,
+              allowNonZeroExit: true,
+              noOptionalLocks: true,
+            });
+            headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : null;
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.outputChannel.appendLine(`[checkoutCommit failed] ${message}`);
+          void vscode.window.showErrorMessage(`Git Orbit (Checkout): ${message}`);
+          return;
+        }
+        if (session.disposed || session.activeRepoPath !== repoPath) {
+          return;
+        }
+
+        const shortSha = msg.sha.slice(0, 7);
+        const plan = resolveCommitCheckoutPlan(msg.sha, branches, headSha);
+
+        switch (plan.kind) {
+          case 'switch-local':
+            if (plan.alreadyCurrent) {
+              return;
+            }
+            await this.runGitOperation(session, `Checkout ${plan.branch.shortName}`, (repo) =>
+              gitSwitchBranch(this.executor, repo, plan.branch.shortName),
+            );
+            return;
+          case 'track-remote':
+            await this.runGitOperation(session, `Checkout ${plan.localName}`, (repo) =>
+              gitSwitchTrackRemote(this.executor, repo, plan.branch.name, plan.localName),
+            );
+            return;
+          case 'detached':
+            if (plan.alreadyDetachedAtCommit) {
+              return;
+            }
+            await this.runGitOperation(session, `Checkout (Detached) ${shortSha}`, (repo) =>
+              gitCheckoutDetached(this.executor, repo, plan.sha),
+            );
+            return;
+          case 'select-branch': {
+            type CheckoutPickItem = vscode.QuickPickItem & {
+              choice?: CommitCheckoutCandidate | { kind: 'detached'; sha: string };
+            };
+            const pickItems: CheckoutPickItem[] = plan.candidates.map((candidate) => {
+              if (candidate.kind === 'local') {
+                const descParts: string[] = [];
+                if (candidate.branch.current) {
+                  descParts.push(dict.quickPickCurrentBranch);
+                }
+                if (candidate.branch.upstream) {
+                  descParts.push(candidate.branch.upstream);
+                }
+                return {
+                  label: `$(git-branch) ${candidate.branch.shortName}`,
+                  description:
+                    descParts.length > 0 ? descParts.join(' · ') : dict.quickPickLocalBranch,
+                  choice: candidate,
+                };
+              }
+              return {
+                label: `$(cloud) ${candidate.branch.shortName}`,
+                description: dict.quickPickTrackRemoteDesc(candidate.localName),
+                choice: candidate,
+              };
+            });
+            pickItems.push(
+              { label: '', kind: vscode.QuickPickItemKind.Separator },
+              {
+                label: `$(git-commit) ${dict.quickPickDetachedLabel(shortSha)}`,
+                description: plan.alreadyDetachedAtCommit
+                  ? dict.quickPickAlreadyDetachedDesc
+                  : dict.quickPickDetachedDesc,
+                choice: { kind: 'detached', sha: plan.sha },
+              },
+            );
+
+            const picked = await vscode.window.showQuickPick(pickItems, {
+              placeHolder: dict.quickPickCheckoutPlaceholder(shortSha),
+              matchOnDescription: true,
+            });
+            const choice = picked?.choice;
+            if (!choice || session.disposed || session.activeRepoPath !== repoPath) {
+              return;
+            }
+
+            if (choice.kind === 'local') {
+              if (choice.branch.current) {
+                return;
+              }
+              await this.runGitOperation(
+                session,
+                `Checkout ${choice.branch.shortName}`,
+                (repo) => gitSwitchBranch(this.executor, repo, choice.branch.shortName),
+              );
+            } else if (choice.kind === 'remote') {
+              await this.runGitOperation(session, `Checkout ${choice.localName}`, (repo) =>
+                gitSwitchTrackRemote(this.executor, repo, choice.branch.name, choice.localName),
+              );
+            } else if (!plan.alreadyDetachedAtCommit) {
+              await this.runGitOperation(session, `Checkout (Detached) ${shortSha}`, (repo) =>
+                gitCheckoutDetached(this.executor, repo, choice.sha),
+              );
+            }
+            return;
+          }
+        }
+      }
 
       case 'createBranch': {
         const name = await vscode.window.showInputBox({

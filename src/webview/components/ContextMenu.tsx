@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 
 export interface ContextMenuItem {
   label?: string;
+  title?: string;
   onClick?: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -37,7 +38,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
     };
   }, [onClose]);
 
-  const clampedLeft = Math.min(x, Math.max(8, window.innerWidth - 230));
+  const clampedLeft = Math.min(x, Math.max(8, window.innerWidth - 280));
   const clampedTop = Math.min(y, Math.max(8, window.innerHeight - items.length * 28 - 16));
 
   return (
@@ -57,6 +58,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
             type="button"
             className={`orbit-context-item ${item.danger ? 'danger' : ''}`}
             disabled={item.disabled}
+            title={item.title ?? item.label}
             onClick={() => {
               onClose();
               item.onClick?.();
